@@ -936,8 +936,8 @@ class VADConfig(BaseModel):
     )
     command_max_recording_duration: float = Field(default=4, description="Maximum recording duration for command mode.")
     command_pre_roll_buffers: int = Field(
-        default=3,
-        description="Pre-roll buffers for command mode (90ms at 30ms chunks) - preserves attack while minimizing pre-speech noise.",
+        default=5,
+        description="Pre-roll buffers for command mode (150ms at 30ms chunks) - preserves soft consonant attacks.",
     )
     command_min_recording_duration: float = Field(
         default=0.05,

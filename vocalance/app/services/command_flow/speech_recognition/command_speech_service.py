@@ -480,25 +480,35 @@ class CommandSpeechService(Service):
                 logger.debug("[DICT-CTRL-SKIP] %r (%.1f ms)", text, elapsed_ms)
             return
 
+        # While the grid is visible, use Vosk's full unconstrained English LM (not a flat grammar FST)
+        # so spoken numbers ("eight hundred ninety", "four hundred and eighty six") get real LM probabilities.
+        if not paused and grid_max is not None:
+            raw_text = engine.recognize_sync(audio_bytes, sample_rate)
+            text = collapse_duplicate_word(clean_vosk_text(raw_text))
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            if not text:
+                return
+            is_grid_cmd = text in {"escape", "click", "right click", "pause", "resume", "go", "hover", "move"}
+            num = parse_number(text=text, min_value=1, max_value=grid_max)
+            if not is_grid_cmd and num is None:
+                logger.info("[CMD-GRID-SKIP] %r (not valid cmd or 1..%d, %.1f ms)", text, grid_max, elapsed_ms)
+                return
+            if utterance_id > 0:
+                self._last_dispatched_utterance_id = utterance_id
+            logger.info("[CMD-GRID] %r (%.1f ms)", text, elapsed_ms)
+            self._emit_event(
+                CommandTextRecognizedEvent(text=text, processing_time_ms=elapsed_ms, engine="vosk-grid", mode="command")
+            )
+            return
+
         if rec is None:
             return
 
         raw_text = engine.recognize_with_recognizer_sync(rec, audio_bytes)
         text = collapse_duplicate_word(clean_vosk_text(raw_text))
 
-        # Grid mode: if the constrained grammar produced an out-of-range/invalid number phrase
-        # (e.g. "eighty one hundred ninety" instead of "eight hundred ninety"), fall back to
-        # Vosk's full English LM which has real number bigram probabilities.
-        if not paused and grid_max is not None and text:
-            num = parse_number(text=text, min_value=1, max_value=grid_max)
-            if num is None and text not in {"escape", "click", "right click", "pause", "resume", "go", "hover", "move"}:
-                open_text = collapse_duplicate_word(clean_vosk_text(engine.recognize_sync(audio_bytes, sample_rate)))
-                if open_text and parse_number(text=open_text, min_value=1, max_value=grid_max) is not None:
-                    logger.info("[CMD-GRID-FALLBACK] %r -> %r (grid_max=%d)", text, open_text, grid_max)
-                    text = open_text
-
         # Open-vocabulary fallback for "mark <label>" when grammar FST emits [unk].
-        if not paused and grid_max is None and raw_text.startswith(f"{mark_prefix} ") and "[unk]" in raw_text:
+        if not paused and raw_text.startswith(f"{mark_prefix} ") and "[unk]" in raw_text:
             open_text = clean_vosk_text(engine.recognize_sync(audio_bytes, sample_rate))
             if open_text:
                 text = open_text

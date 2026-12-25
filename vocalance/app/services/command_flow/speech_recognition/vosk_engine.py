@@ -14,34 +14,14 @@ from vocalance.app.lifecycle.worker import run_blocking
 
 
 def preprocess_command_audio(audio_bytes: bytes, sample_rate: int = 16000) -> bytes:
-    """Remove DC offset and trim excessive leading/trailing silence (keeping 60 ms pad)."""
+    """Losslessly remove DC offset without clipping soft leading consonants."""
     if not audio_bytes:
         return audio_bytes
     samples = np.frombuffer(audio_bytes, dtype=np.int16)
     if samples.size < 320:
         return audio_bytes
-
     centered = samples.astype(np.float32) - float(np.mean(samples))
-    frame_size = max(1, int(sample_rate * 0.02))  # 20 ms frames
-    n_frames = len(centered) // frame_size
-    if n_frames < 5:
-        return np.clip(centered, -32768.0, 32767.0).astype(np.int16).tobytes()
-
-    framed = centered[: n_frames * frame_size].reshape(n_frames, frame_size)
-    rms = np.sqrt(np.mean(framed * framed, axis=1))
-    peak_rms = float(np.max(rms))
-    if peak_rms <= 1.0:
-        return audio_bytes
-
-    # Keep frames above 8% of clip peak RMS, with 3 frames (60 ms) of lead/tail padding.
-    active = np.flatnonzero(rms >= peak_rms * 0.08)
-    if active.size == 0:
-        return np.clip(centered, -32768.0, 32767.0).astype(np.int16).tobytes()
-
-    start_idx = max(0, int(active[0]) - 3) * frame_size
-    end_idx = min(len(centered), (int(active[-1]) + 4) * frame_size)
-    trimmed = centered[start_idx:end_idx]
-    return np.clip(trimmed, -32768.0, 32767.0).astype(np.int16).tobytes()
+    return np.clip(centered, -32768.0, 32767.0).astype(np.int16).tobytes()
 
 
 class VoskEngine:

@@ -164,7 +164,7 @@ async def test_grid_final_digit_fires_immediately_when_no_extension_fits(command
 
 
 @pytest.mark.asyncio
-async def test_grid_out_of_range_number_falls_back_to_full_english_lm(
+async def test_grid_mode_uses_full_english_lm_and_rejects_out_of_range(
     command_speech_service, command_audio_bytes, event_collector
 ):
     from vocalance.app.events.grid_events import GridStateEvent
@@ -172,7 +172,6 @@ async def test_grid_out_of_range_number_falls_back_to_full_english_lm(
     await command_speech_service.event_bus.publish(GridStateEvent(state="visible", config={"num_rects": 1000}))
     await asyncio.sleep(0.05)
 
-    command_speech_service.vosk_engine.recognize_with_recognizer_sync = Mock(return_value="eighty one hundred ninety")
     command_speech_service.vosk_engine.recognize_sync = Mock(return_value="eight hundred ninety")
     recognized = event_collector(CommandTextRecognizedEvent)
 
@@ -182,3 +181,12 @@ async def test_grid_out_of_range_number_falls_back_to_full_english_lm(
     await asyncio.sleep(0.1)
 
     assert [e.text for e in recognized] == ["eight hundred ninety"]
+    assert recognized[0].engine == "vosk-grid"
+
+    # Out-of-range or garbage phrase is ignored safely instead of misclicking.
+    command_speech_service.vosk_engine.recognize_sync = Mock(return_value="eighty one hundred ninety")
+    await command_speech_service.event_bus.publish(
+        CommandAudioSegmentReadyEvent(audio_bytes=command_audio_bytes, sample_rate=16000, utterance_id=56)
+    )
+    await asyncio.sleep(0.1)
+    assert len(recognized) == 1
