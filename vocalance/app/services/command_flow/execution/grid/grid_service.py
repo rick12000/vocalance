@@ -37,7 +37,10 @@ class GridService(Service):
             self._current_click_mode = command.click_mode
             self._visible = True
             await self.event_bus.publish(
-                GridStateEvent(state="visible", config={"rows": rows, "cols": cols, "click_mode": command.click_mode})
+                GridStateEvent(
+                    state="visible",
+                    config={"rows": rows, "cols": cols, "click_mode": command.click_mode, "num_rects": num_rects},
+                )
             )
         elif isinstance(command, GridSelectCommand):
             if not self._visible:

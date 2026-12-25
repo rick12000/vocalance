@@ -1,3 +1,4 @@
+import logging
 import time
 from typing import Callable, Dict, Optional
 
@@ -11,6 +12,8 @@ from vocalance.app.events.command_management_events import CommandMappingsUpdate
 from vocalance.app.services.activity_tracker import ActivityTracker
 from vocalance.app.services.base_service import Service
 from vocalance.app.services.keyboard_input_service import KeyboardInputService
+
+logger = logging.getLogger(__name__)
 
 
 class AutomationService(Service):
@@ -34,10 +37,13 @@ class AutomationService(Service):
             return
         count = min(count, self.config.automation_service.max_repeat_count)
         if not self.check_cooldown(command.command_key):
+            logger.info("[AUTO] cooldown-skip %r", command.command_key)
             return
         action_fn = self.create_action_function(command.action_type, command.action_value)
         if not action_fn:
+            logger.warning("[AUTO] no action_fn for %r (%s=%s)", command.command_key, command.action_type, command.action_value)
             return
+        logger.info("[AUTO] exec %r (%s=%s x%d)", command.command_key, command.action_type, command.action_value, count)
         await self.input_service.run(self.run_action, action_fn, count)
         self.cooldown_timers[command.command_key] = time.time()
         self.activity_tracker.log_automation(command, count)

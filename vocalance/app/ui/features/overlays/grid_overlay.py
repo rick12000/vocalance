@@ -236,7 +236,7 @@ class QtGridView(QWidget):
 
         painter.fillRect(self.rect(), self.background_color)
 
-        top_n_cells = min(50, len(rect_map))
+        top_n_cells = int(len(rect_map) * 0.10)
         for ui_number in range(1, top_n_cells + 1):
             if ui_number not in rect_map:
                 continue

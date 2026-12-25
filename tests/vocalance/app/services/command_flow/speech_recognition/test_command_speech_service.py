@@ -138,3 +138,47 @@ async def test_duplicate_stuttered_word_is_collapsed(command_speech_service, com
     await asyncio.sleep(0.1)
 
     assert [e.text for e in recognized] == ["click"]
+
+
+@pytest.mark.asyncio
+async def test_grid_final_digit_fires_immediately_when_no_extension_fits(command_speech_service, event_collector):
+    from vocalance.app.events.grid_events import GridStateEvent
+
+    await command_speech_service.event_bus.publish(GridStateEvent(state="visible", config={"num_rects": 500}))
+    await asyncio.sleep(0.05)
+
+    command_speech_service._cmd_rec.PartialResult = Mock(return_value='{"partial": "four one three"}')
+    recognized = event_collector(CommandTextRecognizedEvent)
+
+    await command_speech_service.event_bus.publish(
+        SegmentedAudioChunkEvent(pcm_bytes=b"\x01\x00" * 480, sample_rate=16000, in_utterance=True, closed_utterance_id=None)
+    )
+    await command_speech_service.event_bus.publish(
+        SegmentedAudioChunkEvent(pcm_bytes=b"\x01\x00" * 480, sample_rate=16000, in_utterance=True, closed_utterance_id=None)
+    )
+    await asyncio.sleep(0.1)
+
+    assert len(recognized) == 1
+    assert recognized[0].text == "four one three"
+    assert recognized[0].engine == "vosk-grid-fast"
+
+
+@pytest.mark.asyncio
+async def test_grid_out_of_range_number_falls_back_to_full_english_lm(
+    command_speech_service, command_audio_bytes, event_collector
+):
+    from vocalance.app.events.grid_events import GridStateEvent
+
+    await command_speech_service.event_bus.publish(GridStateEvent(state="visible", config={"num_rects": 1000}))
+    await asyncio.sleep(0.05)
+
+    command_speech_service.vosk_engine.recognize_with_recognizer_sync = Mock(return_value="eighty one hundred ninety")
+    command_speech_service.vosk_engine.recognize_sync = Mock(return_value="eight hundred ninety")
+    recognized = event_collector(CommandTextRecognizedEvent)
+
+    await command_speech_service.event_bus.publish(
+        CommandAudioSegmentReadyEvent(audio_bytes=command_audio_bytes, sample_rate=16000, utterance_id=55)
+    )
+    await asyncio.sleep(0.1)
+
+    assert [e.text for e in recognized] == ["eight hundred ninety"]

@@ -133,6 +133,20 @@ class CentralizedCommandParser(Service):
             action_map = await load_action_map(self.storage)
             parsed = parse_full_command_text(normalized, self.triggers, action_map)
 
+            # Recover gracefully from a stray leading word (e.g. "ask left desk" -> "left desk")
+            # only when the full phrase did not match anything and a trailing suffix is an exact command.
+            if not isinstance(parsed, BaseCommand):
+                words = normalized.split()
+                for i in range(1, len(words)):
+                    suffix = " ".join(words[i:])
+                    if suffix in action_map:
+                        recovered = parse_full_command_text(suffix, self.triggers, action_map)
+                        if isinstance(recovered, BaseCommand):
+                            logger.info("[PARSER] recovered trailing command %r -> %r", normalized, suffix)
+                            normalized = suffix
+                            parsed = recovered
+                            break
+
             if isinstance(parsed, BaseCommand):
                 if self.pause_state_manager and not isinstance(parsed, ResumeCommand):
                     if self.pause_state_manager.is_paused():

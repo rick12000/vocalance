@@ -106,6 +106,7 @@ class SoundService(Service):
                 sound_label, confidence = result
                 if not sound_label.startswith("esc50_"):
                     command = self.recognizer.get_mapping(sound_label=sound_label)
+                    logger.info("[SOUND] recognized %r (conf=%.3f) -> mapped_command=%r", sound_label, confidence, command)
                     await self.event_bus.publish(
                         CustomSoundRecognizedEvent(
                             label=sound_label,
@@ -113,7 +114,10 @@ class SoundService(Service):
                             mapped_command=command or "",
                         )
                     )
-                    logger.info("Recognized: %s (confidence: %.3f)", sound_label, confidence)
+                else:
+                    logger.info("[SOUND] rejected background class %r (conf=%.3f)", sound_label, confidence)
+            else:
+                logger.info("[SOUND] no match for clip (len=%d samples)", len(audio_float32))
 
         except ValueError as e:
             logger.error("Invalid audio format: %s", e)

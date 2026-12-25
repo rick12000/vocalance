@@ -29,6 +29,7 @@ from vocalance.app.events.dictation_events import (
     DictationModifierId,
     DictationPausedStateEvent,
 )
+from vocalance.app.events.grid_events import GridStateEvent
 from vocalance.app.events.mark_events import MarksChangedEventData
 from vocalance.app.lifecycle.worker import run_blocking, schedule_on_loop_callback
 from vocalance.app.services.base_service import Service
@@ -37,7 +38,7 @@ from vocalance.app.services.command_flow.parsing.text_command_parse import SYSTE
 from vocalance.app.services.command_flow.speech_recognition.vosk_engine import VoskEngine
 from vocalance.app.services.storage.storage_models import MarksData
 from vocalance.app.services.storage.storage_service import StorageService
-from vocalance.app.utils.number_parser import NUMBER_WORDS, SCALE_WORDS
+from vocalance.app.utils.number_parser import NUMBER_WORDS, SCALE_WORDS, parse_number
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +94,7 @@ class CommandSpeechService(Service):
 
         self.vosk_engine: Optional[VoskEngine] = None
         self._cmd_rec: Optional[vosk.KaldiRecognizer] = None
+        self._grid_rec: Optional[vosk.KaldiRecognizer] = None
         self._paused_rec: Optional[vosk.KaldiRecognizer] = None
         self._dictation_ctrl_rec: Optional[vosk.KaldiRecognizer] = None
 
@@ -108,6 +110,7 @@ class CommandSpeechService(Service):
         self._dictation_active: bool = False
         self._dictation_paused: bool = False
         self._system_paused: bool = False
+        self._grid_max_cell_count: Optional[int] = None
 
         # Per-utterance streaming state (worker-thread owned)
         self._utterance_dispatched: bool = False
@@ -121,6 +124,7 @@ class CommandSpeechService(Service):
         self.subscribe(DictationModeDisableOthersEvent, self._handle_dictation_mode_change)
         self.subscribe(DictationPausedStateEvent, self._handle_dictation_paused)
         self.subscribe(SystemControlCommandParsedEvent, self._handle_system_control)
+        self.subscribe(GridStateEvent, self._handle_grid_state)
         self.subscribe(CommandMappingsUpdatedEvent, self._handle_vocabulary_changed)
         self.subscribe(MarksChangedEventData, self._handle_vocabulary_changed)
         self.subscribe(SettingsChangedEvent, self._handle_settings_changed)
@@ -139,6 +143,7 @@ class CommandSpeechService(Service):
 
         self.vosk_engine = await run_blocking(_load_vosk, name="vosk-load")
         self._paused_rec = self.vosk_engine.build_grammar_recognizer(["resume"])
+        await self._rebuild_grid_grammar()
         await self._rebuild_dictation_grammar()
         await self._rebuild_command_grammar()
         self._start_worker()
@@ -174,6 +179,27 @@ class CommandSpeechService(Service):
             if phrase:
                 mapping[phrase] = mod
         return mapping
+
+    async def _rebuild_grid_grammar(self) -> None:
+        if self.vosk_engine is None:
+            return
+        g = self._config.grid
+        grid_entries: set[str] = {
+            g.show_grid_phrase.lower(),
+            g.hover_grid_phrase.lower(),
+            g.drag_grid_phrase.lower(),
+            "escape",
+            "click",
+            "right click",
+            "pause",
+            "resume",
+            "and",
+        }
+        grid_entries.update(NUMBER_WORDS.keys())
+        grid_entries.update(SCALE_WORDS)
+        rec = self.vosk_engine.build_grammar_recognizer(grid_entries)
+        with self._state_lock:
+            self._grid_rec = rec
 
     async def _rebuild_dictation_grammar(self) -> None:
         if self.vosk_engine is None:
@@ -233,6 +259,7 @@ class CommandSpeechService(Service):
         grammar_entries: set[str] = set(all_phrases)
         grammar_entries.update(NUMBER_WORDS.keys())
         grammar_entries.update(SCALE_WORDS)
+        grammar_entries.add("and")
         rec = self.vosk_engine.build_grammar_recognizer(grammar_entries)
 
         with self._state_lock:
@@ -331,7 +358,12 @@ class CommandSpeechService(Service):
         with self._state_lock:
             dictation = self._dictation_active
             paused = self._system_paused
-            rec = self._paused_rec if paused else self._cmd_rec
+            grid_max = self._grid_max_cell_count
+            rec = (
+                self._paused_rec
+                if paused
+                else (self._grid_rec if (grid_max is not None and self._grid_rec is not None) else self._cmd_rec)
+            )
             fast_highway = self._fast_highway
 
         if dictation or rec is None:
@@ -385,6 +417,20 @@ class CommandSpeechService(Service):
                             text=candidate, processing_time_ms=elapsed_ms, engine="vosk-highway", mode="command"
                         )
                     )
+                elif grid_max is not None:
+                    # Smart instant finish: if no extra digit can fit in the grid (n * 10 > grid_max), execute immediately.
+                    num = parse_number(text=candidate, min_value=1, max_value=grid_max)
+                    if num is not None and num * 10 > grid_max:
+                        self._utterance_dispatched = True
+                        rec.Reset()
+                        logger.info(
+                            "[CMD-HIGHWAY] grid final digit %r -> %d (max=%d, %.1f ms)", candidate, num, grid_max, elapsed_ms
+                        )
+                        self._emit_event(
+                            CommandTextRecognizedEvent(
+                                text=candidate, processing_time_ms=elapsed_ms, engine="vosk-grid-fast", mode="command"
+                            )
+                        )
 
         if closed_utterance_id is not None:
             if self._utterance_dispatched:
@@ -406,7 +452,12 @@ class CommandSpeechService(Service):
             engine = self.vosk_engine
             dictation = self._dictation_active
             paused = self._system_paused
-            rec = self._paused_rec if paused else self._cmd_rec
+            grid_max = self._grid_max_cell_count
+            rec = (
+                self._paused_rec
+                if paused
+                else (self._grid_rec if (grid_max is not None and self._grid_rec is not None) else self._cmd_rec)
+            )
             dict_map = self._dictation_phrase_to_action
             mark_prefix = self._create_mark_prefix
 
@@ -435,8 +486,19 @@ class CommandSpeechService(Service):
         raw_text = engine.recognize_with_recognizer_sync(rec, audio_bytes)
         text = collapse_duplicate_word(clean_vosk_text(raw_text))
 
+        # Grid mode: if the constrained grammar produced an out-of-range/invalid number phrase
+        # (e.g. "eighty one hundred ninety" instead of "eight hundred ninety"), fall back to
+        # Vosk's full English LM which has real number bigram probabilities.
+        if not paused and grid_max is not None and text:
+            num = parse_number(text=text, min_value=1, max_value=grid_max)
+            if num is None and text not in {"escape", "click", "right click", "pause", "resume", "go", "hover", "move"}:
+                open_text = collapse_duplicate_word(clean_vosk_text(engine.recognize_sync(audio_bytes, sample_rate)))
+                if open_text and parse_number(text=open_text, min_value=1, max_value=grid_max) is not None:
+                    logger.info("[CMD-GRID-FALLBACK] %r -> %r (grid_max=%d)", text, open_text, grid_max)
+                    text = open_text
+
         # Open-vocabulary fallback for "mark <label>" when grammar FST emits [unk].
-        if not paused and raw_text.startswith(f"{mark_prefix} ") and "[unk]" in raw_text:
+        if not paused and grid_max is None and raw_text.startswith(f"{mark_prefix} ") and "[unk]" in raw_text:
             open_text = clean_vosk_text(engine.recognize_sync(audio_bytes, sample_rate))
             if open_text:
                 text = open_text
@@ -448,10 +510,28 @@ class CommandSpeechService(Service):
         if paused and text != "resume":
             return
 
+        if utterance_id > 0:
+            self._last_dispatched_utterance_id = utterance_id
         logger.info("[CMD-FINAL] %r (raw=%r, %.1f ms)", text, raw_text, elapsed_ms)
         self._emit_event(
             CommandTextRecognizedEvent(text=text, processing_time_ms=elapsed_ms, engine="vosk-grammar", mode="command")
         )
+
+    async def _handle_grid_state(self, event: GridStateEvent) -> None:
+        with self._state_lock:
+            if event.state == "visible":
+                cfg = event.config or {}
+                rows = cfg.get("rows")
+                cols = cfg.get("cols")
+                num_rects = cfg.get("num_rects")
+                if isinstance(num_rects, int) and num_rects > 0:
+                    self._grid_max_cell_count = num_rects
+                elif isinstance(rows, int) and isinstance(cols, int) and rows > 0 and cols > 0:
+                    self._grid_max_cell_count = rows * cols
+                else:
+                    self._grid_max_cell_count = self._config.grid.default_rect_count
+            elif event.state == "hidden":
+                self._grid_max_cell_count = None
 
     async def _handle_dictation_mode_change(self, event: DictationModeDisableOthersEvent) -> None:
         with self._state_lock:
@@ -481,6 +561,7 @@ class CommandSpeechService(Service):
         await self._rebuild_command_grammar()
 
     async def _handle_settings_changed(self, _: SettingsChangedEvent) -> None:
+        await self._rebuild_grid_grammar()
         await self._rebuild_dictation_grammar()
         await self._rebuild_command_grammar()
 
@@ -488,6 +569,7 @@ class CommandSpeechService(Service):
         self._stop_worker()
         with self._state_lock:
             self._cmd_rec = None
+            self._grid_rec = None
             self._paused_rec = None
             self._dictation_ctrl_rec = None
         if self.vosk_engine is not None:
