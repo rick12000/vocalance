@@ -6,8 +6,7 @@ from conftest import skip_if_headless
 
 skip_if_headless()
 
-from vocalance.app.events.core_events import RecognizedWord
-from vocalance.app.events.dictation_events import FinalDictationTextEvent, PartialDictationTextEvent
+from vocalance.app.events.dictation_events import DictationControlEvent, FinalDictationTextEvent, PartialDictationTextEvent
 from vocalance.app.services.dictation_flow.types import DictationMode, DictationSession, DictationState
 
 
@@ -83,15 +82,11 @@ def test_modified_interval_is_previewed_until_it_closes_then_published_once(reco
     assert "GetUser" in [e.text for e in events if isinstance(e, PartialDictationTextEvent)]
 
 
-def test_spoken_stop_word_stops_without_feeding_it_to_the_recognizer(recording):
+def test_spoken_stop_word_gracefully_stops_session(recording):
     coordinator = recording(DictationMode.HIDDEN)
     session = coordinator.asr.asr_session
-    for closed in (None, 1):
-        coordinator.control_gate.feed_chunk(b"\x01\x00" * 480, 16000, closed is None, closed)
 
-    asyncio.run(
-        coordinator.apply_released_audio(coordinator.control_gate.resolve(1, [RecognizedWord(word="amber", start=0, end=0.5)]))
-    )
+    asyncio.run(coordinator.handle_dictation_control(DictationControlEvent(action="stop", phrase="amber")))
 
-    assert all(call.args[0] == b"" for call in session.add_audio_pcm16.call_args_list)
+    session.stop.assert_called_once()
     assert coordinator.current_state == DictationState.IDLE

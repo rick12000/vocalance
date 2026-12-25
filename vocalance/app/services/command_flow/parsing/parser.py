@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import Dict, Optional, Type
 
@@ -48,6 +49,8 @@ from vocalance.app.services.command_flow.parsing.text_command_parse import (
 )
 from vocalance.app.services.command_flow.pause_state_manager import PauseStateManager
 from vocalance.app.services.storage.storage_service import StorageService
+
+logger = logging.getLogger(__name__)
 
 PARSED_EVENT_BY_COMMAND: Dict[Type[BaseCommand], Type[BaseEvent]] = {
     DictationStartCommand: DictationCommandParsedEvent,
@@ -118,6 +121,12 @@ class CentralizedCommandParser(Service):
             now = time.monotonic()
             min_interval_s = self.app_config.command_parser.min_command_interval_ms / 1000.0
             if self._last_command_executed_mono is not None and (now - self._last_command_executed_mono) < min_interval_s:
+                logger.info(
+                    "[PARSER] throttled %r (dt=%.0f ms < %.0f ms)",
+                    text,
+                    (now - self._last_command_executed_mono) * 1000.0,
+                    min_interval_s * 1000.0,
+                )
                 return
 
             normalized = text.lower().strip()
@@ -127,6 +136,7 @@ class CentralizedCommandParser(Service):
             if isinstance(parsed, BaseCommand):
                 if self.pause_state_manager and not isinstance(parsed, ResumeCommand):
                     if self.pause_state_manager.is_paused():
+                        logger.info("[PARSER] ignored %r while paused", normalized)
                         return
 
                 if isinstance(parsed, RepeatCommand):
@@ -135,10 +145,13 @@ class CentralizedCommandParser(Service):
                         self._last_command_executed_mono = time.monotonic()
                     return
 
+                logger.info("[PARSER] %r -> %s", normalized, type(parsed).__name__)
                 await self.publish_command_event(parsed, src)
                 self._last_command_executed_mono = time.monotonic()
                 if is_repeatable_command(parsed):
                     self._last_repeatable_command = parsed
+            else:
+                logger.info("[PARSER] no-match %r -> %s", normalized, type(parsed).__name__)
 
     async def publish_command_event(self, command: BaseCommand, source: Optional[str]) -> None:
         """Instantiate the parsed-event type for ``command`` and publish it on the bus."""

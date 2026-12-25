@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import json
-from typing import Optional
+from typing import Iterable, Optional
 
 import vosk
 
@@ -13,7 +13,7 @@ from vocalance.app.lifecycle.worker import run_blocking
 
 
 class VoskEngine:
-    """Offline command recognition via Vosk (Kaldi recognizer, async-wrapped)."""
+    """Offline command recognition via Vosk (Kaldi model shared across grammar recognizers)."""
 
     def __init__(self, model_path: str, sample_rate: int, config: GlobalAppConfig) -> None:
         self.config = config
@@ -24,15 +24,27 @@ class VoskEngine:
         self._recognizer = vosk.KaldiRecognizer(self._model, sample_rate)
         self._recognizer_lock = asyncio.Lock()
 
-    def recognize_sync(self, audio_bytes: bytes, sample_rate: Optional[int] = None) -> str:
-        """Run Vosk on one chunk synchronously; returns final text or empty string."""
+    def build_grammar_recognizer(self, words: Iterable[str]) -> vosk.KaldiRecognizer:
+        """Create a lightweight FST-constrained ``KaldiRecognizer`` sharing the loaded model."""
+        vocab = sorted({w.lower().strip() for w in words if w and w.strip()} | {"[unk]"})
+        return vosk.KaldiRecognizer(self._model, self._sample_rate, json.dumps(vocab))
+
+    def recognize_with_recognizer_sync(
+        self,
+        recognizer: vosk.KaldiRecognizer,
+        audio_bytes: bytes,
+    ) -> str:
+        """Run one specific recognizer on a complete PCM clip and return raw lowercase text."""
         if not audio_bytes:
             return ""
+        recognizer.Reset()
+        recognizer.AcceptWaveform(audio_bytes)
+        result = json.loads(recognizer.FinalResult())
+        return str(result.get("text", "")).strip().lower()
 
-        self._recognizer.Reset()
-        self._recognizer.AcceptWaveform(audio_bytes)
-        result = json.loads(self._recognizer.FinalResult())
-        return result.get("text", "")
+    def recognize_sync(self, audio_bytes: bytes, sample_rate: Optional[int] = None) -> str:
+        """Run Vosk on one chunk synchronously; returns final text or empty string."""
+        return self.recognize_with_recognizer_sync(self._recognizer, audio_bytes)
 
     async def recognize(self, audio_bytes: bytes, sample_rate: Optional[int] = None) -> str:
         """Thread-off ``recognize_sync`` behind the internal recognizer lock."""

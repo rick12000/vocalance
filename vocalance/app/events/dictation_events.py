@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Union
 
 from pydantic import Field
 
@@ -181,9 +181,19 @@ class DictationPausedStateEvent(BaseEvent):
     mode: Literal["type", "smart", "visual", "hidden", "amend"] = Field(description="Active dictation mode")
 
 
+DictationControlAction = Union[Literal["stop", "pause"], DictationModifierId]
+
+
 class DictationModifierStateChangedEvent(BaseEvent):
     """Published when the active dictation modifier is toggled, switched, or cleared."""
 
     active: bool = Field(description="True when a modifier is now active")
     active_modifiers: set[DictationModifierId] = Field(default_factory=set, description="Active modifiers, if any")
     display_label: str = Field(default="", description="Human-readable label for the chip, e.g. 'Upper'")
+
+
+class DictationControlEvent(BaseEvent):
+    """Published by parallel dictation-control recognition when stop, pause, or a modifier is spoken."""
+
+    action: DictationControlAction = Field(description="Control action to execute")
+    phrase: str = Field(default="", description="Matched control phrase")

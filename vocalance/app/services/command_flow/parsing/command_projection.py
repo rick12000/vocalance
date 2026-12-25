@@ -20,6 +20,7 @@ def command_with_phrase_override(commands_data: CommandsData, template: Automati
         short_description=template.short_description,
         long_description=template.long_description,
         is_custom=template.is_custom,
+        supports_repeat=template.supports_repeat,
         functional_group=template.functional_group,
     )
 

@@ -130,7 +130,11 @@ def service_specs() -> List[ServiceSpec]:
         ),
         ServiceSpec(
             name="command_speech",
-            factory=lambda c: CommandSpeechService(event_bus=c["event_bus"], config=c["config"]),
+            factory=lambda c: CommandSpeechService(
+                event_bus=c["event_bus"],
+                config=c["config"],
+                storage=c["storage"],
+            ),
         ),
         ServiceSpec(
             name="audio_capture",

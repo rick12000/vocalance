@@ -353,11 +353,11 @@ def vosk_test_files(audio_samples_path):
 
 
 @pytest.fixture(scope="module")
-def xasr_engine(stt_config):
+def xasr_engine():
     """Real XASREngine backed by the bundled model assets (integration tests only)."""
     from vocalance.app.services.dictation_flow.speech_recognition.xasr_engine import XASREngine
 
-    return XASREngine(config=stt_config)
+    return XASREngine(config=GlobalAppConfig())
 
 
 @pytest.fixture
@@ -414,23 +414,40 @@ async def event_bus():
 
 
 @pytest_asyncio.fixture
-async def stt_service(event_bus, app_config):
+async def stt_service(event_bus, app_config, mock_storage_service):
     """Create and initialize STT service."""
-    service = CommandSpeechService(event_bus, app_config)
+    service = CommandSpeechService(event_bus, app_config, mock_storage_service)
     await service.initialize()
     yield service
+    await service.shutdown()
 
 
 @pytest_asyncio.fixture
-async def command_speech_service(event_bus, app_config):
-    """CommandSpeechService wired to a real bus with a mocked Vosk engine.
-
-    Tests override ``service.vosk_engine.recognize`` to drive the recognized
-    text for each routing scenario without loading the real Vosk model.
-    """
-    service = CommandSpeechService(event_bus, app_config)
+async def command_speech_service(event_bus, app_config, mock_storage_service):
+    """CommandSpeechService wired to a real bus with mocked Vosk recognizers."""
+    service = CommandSpeechService(event_bus, app_config, mock_storage_service)
     service.vosk_engine = Mock()
     service.vosk_engine.recognize = AsyncMock(return_value="copy")
+    service.vosk_engine.recognize_sync = Mock(return_value="mark terminal")
+    service.vosk_engine.recognize_with_recognizer_sync = Mock(return_value="copy")
+    service.vosk_engine.shutdown = AsyncMock()
+    service._cmd_rec = Mock()
+    service._cmd_rec.Reset = Mock()
+    service._cmd_rec.AcceptWaveform = Mock(return_value=False)
+    service._cmd_rec.PartialResult = Mock(return_value='{"partial": ""}')
+    service._cmd_rec.Result = Mock(return_value='{"text": ""}')
+    service._paused_rec = Mock()
+    service._paused_rec.Reset = Mock()
+    service._paused_rec.AcceptWaveform = Mock(return_value=False)
+    service._paused_rec.PartialResult = Mock(return_value='{"partial": ""}')
+    service._paused_rec.Result = Mock(return_value='{"text": ""}')
+    service._dictation_ctrl_rec = Mock()
+    service._dictation_ctrl_rec.Reset = Mock()
+    service._dictation_ctrl_rec.AcceptWaveform = Mock(return_value=False)
+    service._dictation_ctrl_rec.PartialResult = Mock(return_value='{"partial": ""}')
+    service._dictation_ctrl_rec.Result = Mock(return_value='{"text": ""}')
+    service._fast_highway = frozenset({"copy", "paste", "right click"})
+    service._dictation_phrase_to_action = service._build_dictation_control_map()
     return service
 
 
@@ -853,7 +870,9 @@ def parser_action_map():
 
     return {
         "copy": AutomationCommand(command_key="copy", action_type="hotkey", action_value="ctrl+c"),
-        "scroll down": AutomationCommand(command_key="scroll down", action_type="scroll", action_value="down"),
+        "scroll down": AutomationCommand(
+            command_key="scroll down", action_type="scroll", action_value="down", supports_repeat=True
+        ),
     }
 
 

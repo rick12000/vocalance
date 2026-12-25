@@ -155,6 +155,10 @@ class AutomationCommand(BaseCommand):
     action_type: ActionType = Field(..., description="Type of action: 'hotkey', 'key', 'key_sequence', 'click', 'scroll'")
     action_value: str = Field(..., description="The action value")
     is_custom: bool = Field(default=False, description="Whether this is a custom user-defined command")
+    supports_repeat: bool = Field(
+        default=False,
+        description="Whether this command accepts a trailing numeric repeat count (e.g. 'down 5').",
+    )
     short_description: str = Field(default="", description="Short description for UI")
     long_description: str = Field(default="", description="Detailed description")
     functional_group: str = Field(

@@ -198,6 +198,7 @@ def parse_automation_commands(normalized_text: str, action_map: Dict[str, Automa
             action_type=spec.action_type,
             action_value=spec.action_value,
             is_custom=spec.is_custom,
+            supports_repeat=spec.supports_repeat,
             short_description=spec.short_description,
             long_description=spec.long_description,
         )
@@ -206,19 +207,22 @@ def parse_automation_commands(normalized_text: str, action_map: Dict[str, Automa
         prefix = " ".join(words[:i])
         if prefix not in action_map:
             continue
+        spec = action_map[prefix]
+        if not spec.supports_repeat:
+            break
         tail = words[i:]
         if len(tail) != 1:
             break
         count = parse_number(text=tail[0])
         if count is None or count <= 0:
             break
-        spec = action_map[prefix]
         return ParameterizedCommand(
             command_key=prefix,
             action_type=spec.action_type,
             action_value=spec.action_value,
             count=count,
             is_custom=spec.is_custom,
+            supports_repeat=spec.supports_repeat,
             short_description=spec.short_description,
             long_description=spec.long_description,
         )

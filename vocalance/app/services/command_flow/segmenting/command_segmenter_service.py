@@ -12,6 +12,7 @@ from vocalance.app.events.core_events import (
     SegmentedAudioChunkEvent,
     SettingsChangedEvent,
 )
+from vocalance.app.events.grid_events import GridStateEvent
 from vocalance.app.services.base_service import Service
 from vocalance.app.services.capture.vad import (
     AudioProcessor,
@@ -26,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 PICKUP_MARGIN = {"quiet": 1.6, "normal": 2.2, "noisy": 3.5}
 PAUSE_CHUNKS = {"short": 5, "medium": 8, "long": 12}
+GRID_PAUSE_CHUNKS = 20  # ~600 ms so multi-digit numbers ("1 2 5 6") stay in one utterance
 _VOICE_SETTING_PATHS = frozenset({"vad.command_pickup", "vad.command_end_pause"})
 
 
@@ -35,6 +37,7 @@ class CommandSegmenterService(Service):
     def __init__(self, event_bus: EventBus, config: GlobalAppConfig) -> None:
         super().__init__(event_bus)
         self.config = config
+        self._grid_visible = False
 
         self.audio_processor = AudioProcessor(
             sample_rate=config.audio.sample_rate,
@@ -46,6 +49,7 @@ class CommandSegmenterService(Service):
 
         self.subscribe(AudioChunkCapturedEvent, self._handle_audio_chunk)
         self.subscribe(SettingsChangedEvent, self._handle_settings_changed)
+        self.subscribe(GridStateEvent, self._handle_grid_state)
 
     def _build_segmenter(self) -> UtteranceSegmenter:
         vad = self.config.vad
@@ -95,12 +99,25 @@ class CommandSegmenterService(Service):
                 )
             )
 
+    def _handle_grid_state(self, event: GridStateEvent) -> None:
+        if event.state == "visible":
+            self._grid_visible = True
+            self.segmenter.set_silence_tail(max(GRID_PAUSE_CHUNKS, PAUSE_CHUNKS[self.config.vad.command_end_pause]))
+        elif event.state == "hidden":
+            self._grid_visible = False
+            self.segmenter.set_silence_tail(PAUSE_CHUNKS[self.config.vad.command_end_pause])
+
     def _handle_settings_changed(self, event: SettingsChangedEvent) -> None:
         if _VOICE_SETTING_PATHS.intersection(event.updated_settings):
             vad = self.config.vad
             margin = PICKUP_MARGIN[vad.command_pickup]
+            pause_chunks = (
+                max(GRID_PAUSE_CHUNKS, PAUSE_CHUNKS[vad.command_end_pause])
+                if self._grid_visible
+                else PAUSE_CHUNKS[vad.command_end_pause]
+            )
             self.segmenter.set_voice_gate(
                 margin,
                 margin * vad.silence_threshold_multiplier,
-                PAUSE_CHUNKS[vad.command_end_pause],
+                pause_chunks,
             )

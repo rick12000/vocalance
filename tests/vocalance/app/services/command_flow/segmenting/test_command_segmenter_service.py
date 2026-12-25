@@ -94,3 +94,19 @@ async def test_each_utterance_closes_with_the_id_its_clip_carries(
     assert len(clips) == 1
     assert [c.closed_utterance_id for c in chunks if c.closed_utterance_id is not None] == [clips[0].utterance_id]
     assert any(c.in_utterance for c in chunks)
+
+
+@pytest.mark.asyncio
+async def test_grid_visible_extends_silence_tail_for_multi_digit_numbers(command_segmenter_service):
+    from vocalance.app.events.grid_events import GridStateEvent
+    from vocalance.app.services.command_flow.segmenting.command_segmenter_service import (
+        GRID_PAUSE_CHUNKS,
+        PAUSE_CHUNKS,
+    )
+
+    command_segmenter_service._handle_grid_state(GridStateEvent(state="visible"))
+    assert command_segmenter_service.segmenter.config.silent_chunks_for_end >= GRID_PAUSE_CHUNKS
+
+    command_segmenter_service._handle_grid_state(GridStateEvent(state="hidden"))
+    expected = PAUSE_CHUNKS[command_segmenter_service.config.vad.command_end_pause]
+    assert command_segmenter_service.segmenter.config.silent_chunks_for_end == expected
