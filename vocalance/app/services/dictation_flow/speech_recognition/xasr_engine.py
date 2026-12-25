@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import bisect
+import collections
 import logging
 import pathlib
 import queue
@@ -38,6 +40,20 @@ PROVIDER = "cpu"
 WORKER_STOP_TIMEOUT_SEC = 5.0
 QUEUE_PUT_TIMEOUT_SEC = 1.0
 WORKER_POLL_TIMEOUT_SEC = 0.1
+SPAN_GAP_SEC = 0.6
+SPAN_SPLIT_OFFSET_SEC = 0.45
+TAIL_PADDING_SEC = 0.8
+
+SpanText = list[tuple[int, str]]
+AudioItem = tuple[bytes, int, int]
+
+
+def letter_count(text: str) -> int:
+    return sum(char.isalnum() for char in text)
+
+
+def token_letter_times(tokens: list[str], timestamps: list[float]) -> list[float]:
+    return [timestamp for token, timestamp in zip(tokens, timestamps) for _ in range(letter_count(token))]
 
 
 class XASRStreamSession:
@@ -46,17 +62,16 @@ class XASRStreamSession:
         self,
         recognizer: sherpa_onnx.OnlineRecognizer,
         loop: asyncio.AbstractEventLoop,
-        on_committed: Callable[[str], Awaitable[None]],
-        on_provisional: Callable[[str], Awaitable[None]],
+        on_transcript: Callable[[SpanText, SpanText], Awaitable[None]],
         xasr_config: XASRConfig,
+        sample_rate: int,
         provisional_words_override: Optional[int] = None,
         silence_commit_threshold_override: Optional[float] = None,
         hotwords: str = "",
     ) -> None:
         self.recognizer = recognizer
         self.loop = loop
-        self.on_committed = on_committed
-        self.on_provisional = on_provisional
+        self.on_transcript = on_transcript
 
         provisional_words = provisional_words_override if provisional_words_override is not None else xasr_config.provisional_words
         self.tsm = TranscriptStateManager(
@@ -64,11 +79,19 @@ class XASRStreamSession:
             provisional_words=provisional_words,
         )
 
+        self.sample_rate = sample_rate
         self.stream = recognizer.create_stream(hotwords) if hotwords else recognizer.create_stream()
-        self.audio_queue: queue.Queue[Optional[tuple[bytes, int]]] = queue.Queue(maxsize=xasr_config.audio_queue_maxsize)
+        self.audio_queue: queue.Queue[Optional[AudioItem]] = queue.Queue(maxsize=xasr_config.audio_queue_maxsize)
         self.closed = False
         self.dropped_chunks = 0
-        self.last_provisional = ""
+        self.last_provisional: SpanText = []
+        self.span = 0
+        self.span_splits: list[float] = []
+        self.letter_times: list[float] = []
+        self.hypothesis_words: list[str] = []
+        self.fed_seconds = 0.0
+        self.undelivered: collections.deque[tuple[SpanText, SpanText]] = collections.deque()
+        self.undelivered_lock = threading.Lock()
 
         self.silence_commit_threshold = (
             silence_commit_threshold_override
@@ -78,18 +101,27 @@ class XASRStreamSession:
         self.last_hypothesis = ""
         self.hypothesis_stable_since = time.monotonic()
         self.silence_committed = False
-        self.finalization_delta: str = ""
+        self.finalization_delta: SpanText = []
 
         self.session_start = time.monotonic()
 
         self.worker = threading.Thread(target=self.worker_loop, name="xasr-worker", daemon=True)
         self.worker.start()
 
+    def start_new_span(self) -> None:
+        self.span += 1
+        self.add_silence(SPAN_GAP_SEC)
+
+    def add_silence(self, seconds: float) -> None:
+        silence = np.zeros(int(seconds * self.sample_rate), dtype=np.int16)
+        self.add_audio_pcm16(silence.tobytes(), self.sample_rate)
+
     def add_audio_pcm16(self, audio_bytes: bytes, sample_rate: int) -> None:
         if not audio_bytes or self.closed:
             return
+        item = (audio_bytes, sample_rate, self.span)
         try:
-            self.audio_queue.put_nowait((audio_bytes, sample_rate))
+            self.audio_queue.put_nowait(item)
             return
         except queue.Full:
             pass
@@ -101,11 +133,11 @@ class XASRStreamSession:
         if self.dropped_chunks % 50 == 1:
             logger.warning("XASR worker backlog: dropped %s oldest audio chunks", self.dropped_chunks)
         try:
-            self.audio_queue.put_nowait((audio_bytes, sample_rate))
+            self.audio_queue.put_nowait(item)
         except queue.Full:
             pass
 
-    def stop(self) -> str:
+    def stop(self) -> SpanText:
         self.closed = True
         try:
             self.audio_queue.put(None, timeout=QUEUE_PUT_TIMEOUT_SEC)
@@ -114,7 +146,10 @@ class XASRStreamSession:
         if self.worker.is_alive():
             self.worker.join(timeout=WORKER_STOP_TIMEOUT_SEC)
         self.finalize()
-        return self.finalization_delta
+        with self.undelivered_lock:
+            remaining = [run for committed, _ in self.undelivered for run in committed]
+            self.undelivered.clear()
+        return remaining + self.finalization_delta
 
     def worker_loop(self) -> None:
         while True:
@@ -124,7 +159,7 @@ class XASRStreamSession:
                 continue
             if first is None:
                 return
-            batch: list[tuple[bytes, int]] = [first]
+            batch: list[AudioItem] = [first]
             saw_sentinel = False
             while True:
                 try:
@@ -142,19 +177,22 @@ class XASRStreamSession:
             if saw_sentinel:
                 return
 
-    def process_batch(self, batch: list[tuple[bytes, int]]) -> None:
+    def process_batch(self, batch: list[AudioItem]) -> None:
         decode_start = time.monotonic()
-        for audio_bytes, sample_rate in batch:
+        for audio_bytes, sample_rate, span in batch:
+            while len(self.span_splits) < span:
+                self.span_splits.append(self.fed_seconds + SPAN_SPLIT_OFFSET_SEC)
             samples = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) * INT16_SCALE
             if not samples.flags.c_contiguous:
                 samples = np.ascontiguousarray(samples)
             self.stream.accept_waveform(sample_rate, samples)
+            self.fed_seconds += len(samples) / sample_rate
 
         while self.recognizer.is_ready(self.stream):
             self.recognizer.decode_stream(self.stream)
 
         decode_ms = (time.monotonic() - decode_start) * 1000.0
-        batch_audio_ms = sum(len(np.frombuffer(ab, dtype=np.int16)) / sr * 1000.0 for ab, sr in batch)
+        batch_audio_ms = sum(len(np.frombuffer(ab, dtype=np.int16)) / sr * 1000.0 for ab, sr, _ in batch)
         if batch_audio_ms > 0:
             rtf = decode_ms / batch_audio_ms
             if rtf > 1.0:
@@ -176,21 +214,48 @@ class XASRStreamSession:
         self.dispatch_hypothesis()
 
     def dispatch_hypothesis(self) -> None:
-        hypothesis = self.recognizer.get_result(self.stream)
-        if not isinstance(hypothesis, str):
-            hypothesis = str(hypothesis)
-        hypothesis = hypothesis.strip()
-
+        hypothesis = self.read_hypothesis()
+        sent_before = self.tsm.sent_word_count
         committed_delta, provisional_text = self.tsm.update(hypothesis)
 
-        if committed_delta:
-            self.fire(self.on_committed, committed_delta)
-
-        if provisional_text != self.last_provisional:
-            self.last_provisional = provisional_text
-            self.fire(self.on_provisional, provisional_text)
+        committed = self.split_by_span(committed_delta, sent_before)
+        provisional = self.split_by_span(provisional_text, self.tsm.committed_word_count)
+        if committed or provisional != self.last_provisional:
+            self.last_provisional = provisional
+            self.emit(committed, provisional)
 
         self.maybe_silence_commit(hypothesis)
+
+    def read_hypothesis(self) -> str:
+        hypothesis = str(self.recognizer.get_result(self.stream)).strip()
+        if self.span_splits:
+            result = self.recognizer.get_result_all(self.stream)
+            self.letter_times = token_letter_times(result.tokens, result.timestamps)
+        self.hypothesis_words = hypothesis.split()
+        return hypothesis
+
+    def split_by_span(self, text: str, first_index: int) -> SpanText:
+        words = text.split()
+        if not words:
+            return []
+        if not self.span_splits:
+            return [(0, " ".join(words))]
+
+        runs: list[tuple[int, list[str]]] = []
+        letters_before = letter_count("".join(self.hypothesis_words[:first_index]))
+        for word in words:
+            if runs and not letter_count(word):
+                runs[-1][1].append(word)
+                continue
+            times = self.letter_times
+            spoken_at = times[min(letters_before, len(times) - 1)] if times else self.fed_seconds
+            letters_before += letter_count(word)
+            span = bisect.bisect_right(self.span_splits, spoken_at)
+            if runs and runs[-1][0] == span:
+                runs[-1][1].append(word)
+            else:
+                runs.append((span, [word]))
+        return [(span, " ".join(run)) for span, run in runs]
 
     def maybe_silence_commit(self, hypothesis: str) -> None:
         now = time.monotonic()
@@ -208,22 +273,15 @@ class XASRStreamSession:
             return
 
         self.silence_committed = True
+        sent_before = self.tsm.sent_word_count
         silence_delta = self.tsm.finalize(hypothesis)
-        # Clear provisional before firing committed so the UI removes gray text
-        # before appending white text, preventing momentary visual duplication.
-        if self.last_provisional:
-            self.last_provisional = ""
-            self.fire(self.on_provisional, "")
-        if silence_delta:
-            self.fire(self.on_committed, silence_delta)
-        logger.debug(
-            "XASR silence commit after %.1f s: delta=%r",
-            elapsed,
-            silence_delta[:60] if silence_delta else "",
-        )
+        committed = self.split_by_span(silence_delta, sent_before)
+        if committed or self.last_provisional:
+            self.last_provisional = []
+            self.emit(committed, [])
+        logger.debug("XASR silence commit after %.1f s: delta=%r", elapsed, silence_delta[:60])
 
     def utterance_idle_seconds(self) -> Optional[float]:
-        """Seconds since the hypothesis last changed, or None when no words have been recognized."""
         if not self.last_hypothesis:
             return None
         return time.monotonic() - self.hypothesis_stable_since
@@ -233,6 +291,7 @@ class XASRStreamSession:
 
     def finalize(self) -> None:
         try:
+            self.stream.accept_waveform(self.sample_rate, np.zeros(int(TAIL_PADDING_SEC * self.sample_rate), dtype=np.float32))
             self.stream.input_finished()
         except Exception:
             logger.warning("XASR stream.input_finished() raised", exc_info=True)
@@ -244,26 +303,34 @@ class XASRStreamSession:
             logger.warning("XASR final decode raised", exc_info=True)
 
         try:
-            final_hypothesis = self.recognizer.get_result(self.stream)
-            if not isinstance(final_hypothesis, str):
-                final_hypothesis = str(final_hypothesis)
-            final_hypothesis = final_hypothesis.strip()
+            final_hypothesis = self.read_hypothesis()
+            sent_before = self.tsm.sent_word_count
             final_delta = self.tsm.finalize(final_hypothesis)
             logger.debug(
                 "XASR finalization: delta=%r, session_elapsed=%.1f s",
                 final_delta[:60] if final_delta else "",
                 time.monotonic() - self.session_start,
             )
-            self.finalization_delta = final_delta
+            self.finalization_delta = self.split_by_span(final_delta, sent_before)
         except Exception:
             logger.exception("XASR finalization error")
 
-    def fire(self, callback: Callable[[str], Awaitable[None]], text: str) -> None:
-        coro = callback(text)
+    def emit(self, committed: SpanText, provisional: SpanText) -> None:
+        with self.undelivered_lock:
+            self.undelivered.append((committed, provisional))
+        coro = self.deliver()
         try:
             schedule_on_loop(self.loop, coro)
         except RuntimeError:
             coro.close()
+
+    async def deliver(self) -> None:
+        while True:
+            with self.undelivered_lock:
+                if not self.undelivered:
+                    return
+                committed, provisional = self.undelivered.popleft()
+            await self.on_transcript(committed, provisional)
 
 
 class XASREngine:
@@ -325,8 +392,7 @@ class XASREngine:
     def create_session(
         self,
         loop: asyncio.AbstractEventLoop,
-        on_committed: Callable[[str], Awaitable[None]],
-        on_provisional: Callable[[str], Awaitable[None]],
+        on_transcript: Callable[[SpanText, SpanText], Awaitable[None]],
         provisional_words_override: Optional[int] = None,
         silence_commit_threshold_override: Optional[float] = None,
         hotwords: str = "",
@@ -343,9 +409,9 @@ class XASREngine:
         return XASRStreamSession(
             recognizer=self.recognizer,
             loop=loop,
-            on_committed=on_committed,
-            on_provisional=on_provisional,
+            on_transcript=on_transcript,
             xasr_config=self.config.stt.xasr,
+            sample_rate=self.config.stt.sample_rate,
             provisional_words_override=provisional_words_override,
             silence_commit_threshold_override=silence_commit_threshold_override,
             hotwords=applied,

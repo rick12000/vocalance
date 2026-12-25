@@ -30,14 +30,15 @@ with a single general one.
    flowchart LR
        Cmd[DictationCommandParsedEvent] --> Coord[DictationCoordinator]
        subgraph Audio["Audio routing"]
-           Chunks[AudioChunkCapturedEvent] --> Coord
-           Chunks --> CSpeech[CommandSpeechService<br/>Vosk side channel]
+           Chunks[AudioChunkCapturedEvent] --> Seg[CommandSegmenterService]
+           Seg -->|SegmentedAudioChunkEvent| Coord
+           Seg -->|utterance clips| CSpeech[CommandSpeechService<br/>Vosk side channel]
        end
        subgraph Recognition["Recognition"]
            Moon[MoonshineEngine<br/>streaming dictation]
            Coord --> Moon
            Moon -->|partials and finals| Coord
-           CSpeech -->|stop trigger or<br/>modifier phrase| Coord
+           CSpeech -->|UtteranceRecognizedEvent| Coord
        end
        subgraph Output["Output"]
            Coord --> LLM[LLMService<br/>Smart / Amend]
@@ -96,20 +97,30 @@ internally, which would re-emit ``LineCompleted`` for every already-finalized
 segment and produce duplicate output. Bypassing the wrapper and calling the C
 stop primitive directly avoids that second emission entirely.
 
-The Vosk Side Channel
-----------------------
+Keeping Control Words Out of Dictation
+----------------------------------------
 
-``CommandSpeechService`` — the same service used for command recognition —
-continues to receive audio clips from ``CommandSegmenterService`` while
-dictation is active. During a session, it ignores all recognitions except two
-specific patterns: the configured **stop trigger** phrase and any **modifier
-phrases**. Everything else is silently dropped.
+Vosk can only recognise a control word after it has been spoken, so audio is
+not sent to the dictation engine until Vosk has ruled on it.
 
-The stop trigger travels through the parser like a normal command
-(``→ DictationStopCommand``), which is why it can also be activated by a sound
-mapped to the stop phrase. Modifier phrases bypass the parser entirely; they
-carry no command meaning and are delivered as ``DictationModifierPhraseEvent``
-directly to the coordinator.
+- ``CommandSegmenterService`` republishes every chunk as a
+  ``SegmentedAudioChunkEvent`` that marks utterance boundaries.
+- ``DictationControlGate`` holds each utterance until the matching
+  ``UtteranceRecognizedEvent`` arrives. That event carries Vosk's words and
+  their times.
+- Control words are cut out of the held audio and become actions. Only the
+  remaining speech is released, in spoken order.
+
+The dictation engine therefore never hears a stop, pause or modifier word, and
+no text filtering is needed afterwards. Words such as "green" or "type" survive
+when they are part of ordinary dictation. Audio spoken before a session starts,
+including the start word, is discarded.
+
+The cost is latency: live text appears once each phrase ends, which is at a
+short pause or at the segmenter's maximum clip length.
+
+The stop and pause words must be said on their own. Modifier words are matched
+anywhere in an utterance.
 
 Session Modes and the State Machine
 =====================================
@@ -224,28 +235,6 @@ Moonshine surfaces its output through two callbacks registered per stream:
   Type modes, this text is typed immediately via ``KeyboardInputService``. In
   buffered modes, it is appended to the session buffer.
 
-The Vosk Side Channel During Dictation
-----------------------------------------
-
-While ``RECORDING``, ``CommandSpeechService`` continues to receive Vosk
-recognitions because the command segmenter does not stop running during
-dictation. The service filters its output: during a session, only two categories
-of Vosk output are acted on.
-
-.. mermaid::
-
-   flowchart LR
-       Vosk[Vosk recognition] --> Q1{Stop trigger<br/>present?}
-       Q1 -->|yes| Stop[CommandTextRecognizedEvent<br/>→ parser → DictationStopCommand]
-       Q1 -->|no| Q2{Modifier phrase<br/>present?}
-       Q2 -->|yes| Mod[DictationModifierPhraseEvent<br/>direct to coordinator]
-       Q2 -->|no| Drop[Drop]
-
-The stop trigger goes through the full parser pipeline, which makes it
-indistinguishable from any other stop command — including one triggered by a
-mapped sound. Modifier phrases bypass the parser because they are not commands;
-they are formatting instructions specific to the dictation system.
-
 Text Shaping
 =============
 
@@ -256,11 +245,9 @@ substitute known trigger phrases with stored expansions.
 Modifiers
 ----------
 
-A **modifier** changes the formatting of all subsequent text without altering
-its content. Modifiers are toggled by speaking a modifier phrase during the
-session (e.g. ``snake case``). Speaking the same phrase again toggles the
-modifier off; speaking a different modifier in the same exclusion group replaces
-the active one.
+A **modifier** formats the speech between the word that switches it on and the
+same word said again. Speaking a different modifier in the same exclusion group
+replaces the active one.
 
 Modifiers belong to two independent exclusion groups:
 
@@ -281,24 +268,14 @@ casing modifier deactivates any previous casing modifier. The two groups are
 independent — a session can simultaneously be in ``snake`` casing and
 ``spelling`` punctuation mode.
 
-When the user speaks a modifier phrase, both recognizers process the same audio.
-Vosk picks up the phrase and fires ``DictationModifierPhraseEvent`` so the
-modifier activates. Moonshine, processing the same audio slightly later, will
-also produce a final that contains the modifier phrase as plain text. Without
-intervention, that plain text would appear in the dictated output.
+Each toggle starts a new span in ``SpanTranscript``. Silence is inserted into
+the dictation stream at that point, and token timestamps assign every word to
+the span it was spoken in. The stream is not restarted, so the engine keeps its
+context for punctuation and capitalisation.
 
-The coordinator prevents this with a **suppression window**: on receiving
-``DictationModifierPhraseEvent`` it sets a "suppress until" timestamp ~500 ms
-in the future. While the window is open, every Moonshine partial and final is
-discarded. The window is long enough to swallow the phrase and short enough that
-the next phrase begins cleanly:
-
-.. code-block:: python
-
-   def output_suppressed(self) -> bool:
-       return time.monotonic() < self.moonshine_suppress_until
-
-This is the only point where the outputs of the two recognizers are coupled.
+A modifier is applied to its whole span at once, so identifiers and spoken
+symbols are not broken where the engine happens to commit words. The popup shows
+a modified span as provisional text until the span closes.
 
 Aliases
 --------
@@ -323,8 +300,9 @@ Stopping a Session
 
 A session can end in three ways:
 
-1. **Stop trigger.** The user speaks the stop phrase. Vosk's side channel
-   delivers it as ``DictationStopCommand`` via the parser.
+1. **Stop trigger.** The user speaks the stop phrase. While recording, the
+   control gate acts on it; while paused, it arrives as ``DictationStopCommand``
+   via the parser.
 2. **Type-mode timeout.** In Type mode only: a background timer monitors the
    timestamp of the last Moonshine final. If the silence gap exceeds the
    configured threshold, the timer calls ``stop_session`` directly.

@@ -73,9 +73,9 @@ def test_backpressure_drops_oldest_on_overflow():
         session = XASRStreamSession(
             recognizer=recognizer,
             loop=loop,
-            on_committed=AsyncMock(),
-            on_provisional=AsyncMock(),
+            on_transcript=AsyncMock(),
             xasr_config=XASRConfig(),
+            sample_rate=16000,
         )
         session.audio_queue.maxsize = 4
         chunk = np.zeros(int(0.03 * 16000), dtype=np.int16).tobytes()
@@ -148,11 +148,11 @@ def test_create_session_passes_hotwords_only_when_beam_search_is_active(stt_conf
         engine = XASREngine(config=stt_config)
         loop = asyncio.new_event_loop()
         try:
-            session = engine.create_session(loop=loop, on_committed=AsyncMock(), on_provisional=AsyncMock(), hotwords="API/JSON")
+            session = engine.create_session(loop=loop, on_transcript=AsyncMock(), hotwords="API/JSON")
             recognizer.create_stream.assert_called_with("API/JSON")
             session.stop()
             engine.hotwords_enabled = False
-            session = engine.create_session(loop=loop, on_committed=AsyncMock(), on_provisional=AsyncMock(), hotwords="API")
+            session = engine.create_session(loop=loop, on_transcript=AsyncMock(), hotwords="API")
             recognizer.create_stream.assert_called_with()
             session.stop()
         finally:
@@ -179,6 +179,32 @@ def test_xasr_engine_create_session_raises_when_not_loaded(stt_config):
         loop = asyncio.new_event_loop()
         try:
             with pytest.raises(RuntimeError):
-                engine.create_session(loop=loop, on_committed=AsyncMock(), on_provisional=AsyncMock())
+                engine.create_session(loop=loop, on_transcript=AsyncMock())
         finally:
             loop.close()
+
+
+@pytest.mark.parametrize(
+    "text,first_index,expected",
+    [
+        ("one. two", 0, [(0, "one."), (1, "two")]),
+        ("two three", 1, [(1, "two three")]),
+        ("one .", 0, [(0, "one .")]),
+    ],
+)
+def test_words_are_assigned_to_spans_by_time_despite_punctuation_tokens(xasr_stream_session, text, first_index, expected):
+    from vocalance.app.services.dictation_flow.speech_recognition.xasr_engine import token_letter_times
+
+    xasr_stream_session.stop()
+    xasr_stream_session.span_splits = [1.0]
+    xasr_stream_session.hypothesis_words = ["one.", "two", "three"]
+    xasr_stream_session.letter_times = token_letter_times([" one", " .", " tw", "o", " three"], [0.2, 0.9, 1.5, 1.6, 2.0])
+
+    assert xasr_stream_session.split_by_span(text, first_index) == expected
+
+
+def test_stop_returns_updates_the_loop_never_delivered(xasr_stream_session):
+    xasr_stream_session.emit([(0, "hello")], [])
+    xasr_stream_session.emit([(1, "world")], [])
+
+    assert xasr_stream_session.stop() == [(0, "hello"), (1, "world")]

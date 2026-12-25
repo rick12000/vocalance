@@ -8,7 +8,7 @@ import time
 import uuid
 from typing import Optional
 
-from vocalance.app.config.app_config import DictationConfig, GlobalAppConfig
+from vocalance.app.config.app_config import GlobalAppConfig
 from vocalance.app.config.command_types import (
     DictationAmendStartCommand,
     DictationPauseToggleCommand,
@@ -20,14 +20,15 @@ from vocalance.app.config.command_types import (
 )
 from vocalance.app.event_bus import EventBus
 from vocalance.app.events.command_events import DictationCommandParsedEvent
-from vocalance.app.events.core_events import AudioChunkCapturedEvent
+from vocalance.app.events.core_events import SegmentedAudioChunkEvent, UtteranceRecognizedEvent
 from vocalance.app.events.dictation_events import (
     DictationModeDisableOthersEvent,
-    DictationModifierPhraseEvent,
+    DictationModifierId,
     DictationModifierStateChangedEvent,
     DictationPausedStateEvent,
     DictationSessionEvent,
     DictationStatusChangedEvent,
+    DictationStopWordDetectedEvent,
     FinalDictationTextEvent,
     LLMProcessingCompletedEvent,
     LLMProcessingFailedEvent,
@@ -40,21 +41,17 @@ from vocalance.app.lifecycle.lifecycle import AppLifecycle
 from vocalance.app.lifecycle.worker import run_blocking
 from vocalance.app.services.activity_tracker import ActivityTracker
 from vocalance.app.services.base_service import Service
+from vocalance.app.services.dictation_flow.control_gate import DictationControlGate, ReleasedAudio
 from vocalance.app.services.dictation_flow.dictation_alias_service import DictationAliasService
 from vocalance.app.services.dictation_flow.hotword_service import DictationHotwordService
 from vocalance.app.services.dictation_flow.postprocess.coordinator_segment_filters import (
     is_isolated_stt_noise_fragment,
-    is_likely_hallucination_fragment,
-    remove_stop_trigger_word,
 )
 from vocalance.app.services.dictation_flow.postprocess.modifier_postprocess import modifier_display_label
-from vocalance.app.services.dictation_flow.postprocess.postprocess_pipeline import (
-    apply_dictation_postprocess,
-    apply_dictation_postprocess_partial,
-)
+from vocalance.app.services.dictation_flow.postprocess.postprocess_pipeline import apply_dictation_postprocess
 from vocalance.app.services.dictation_flow.postprocess.segment_text import remove_formatting
-from vocalance.app.services.dictation_flow.postprocess.trigger_strip import strip_dictation_triggers
-from vocalance.app.services.dictation_flow.speech_recognition.xasr_engine import XASREngine
+from vocalance.app.services.dictation_flow.span_transcript import Span, SpanTranscript
+from vocalance.app.services.dictation_flow.speech_recognition.xasr_engine import SPAN_GAP_SEC, SpanText, XASREngine
 from vocalance.app.services.dictation_flow.text_input_service import DictationTextInput
 from vocalance.app.services.dictation_flow.types import DictationMode, DictationSession, DictationState, LLMSession
 from vocalance.app.services.keyboard_input_service import KeyboardInputService
@@ -105,15 +102,11 @@ def substitute_alias_placeholders(text: str, alias_map: dict[str, str]) -> str:
 
 
 class DictationSegmentPipeline:
-    def __init__(self, dictation_config: DictationConfig, alias_service: DictationAliasService) -> None:
-        self.dictation_config = dictation_config
+    def __init__(self, alias_service: DictationAliasService) -> None:
         self.alias_service = alias_service
 
-    def clean_text(self, text: str) -> str:
-        return strip_dictation_triggers(text, self.dictation_config)
-
-    def prepare_final(self, raw_text: str, session: DictationSession) -> str:
-        cleaned = self.clean_text(raw_text)
+    def prepare(self, raw_text: str, span: Span, preceding_text: str) -> str:
+        cleaned = raw_text.strip()
         if not cleaned or is_isolated_stt_noise_fragment(cleaned):
             return ""
 
@@ -124,86 +117,32 @@ class DictationSegmentPipeline:
         if is_isolated_stt_noise_fragment(with_subs):
             return ""
 
-        processed = apply_dictation_postprocess(
-            text_with_placeholders, session.active_modifiers, session.explicit_modifiers, session.accumulated_text
-        )
-
-        return substitute_alias_placeholders(processed, alias_map)
-
-    def prepare_partial(self, raw_text: str, session: DictationSession) -> str:
-        cleaned = self.clean_text(raw_text)
-        if not cleaned or is_isolated_stt_noise_fragment(cleaned):
-            return ""
-
-        text_with_placeholders, alias_map = self.alias_service.extract_aliases(cleaned)
-
-        with_subs = substitute_alias_placeholders(text_with_placeholders, alias_map)
-
-        if is_isolated_stt_noise_fragment(with_subs):
-            return ""
-
-        processed = apply_dictation_postprocess_partial(
-            text_with_placeholders, session.active_modifiers, session.explicit_modifiers, session.accumulated_text
-        )
+        processed = apply_dictation_postprocess(text_with_placeholders, span.modifiers, span.explicit_modifiers, preceding_text)
 
         return substitute_alias_placeholders(processed, alias_map)
 
 
 class DictationASRController:
-    """Manages the XASRStreamSession lifecycle and routes ASR callbacks to coordinator actions."""
-
     def __init__(self, coordinator: DictationCoordinator) -> None:
         self.coordinator = coordinator
         self.asr_session = None
-        self.asr_feed_lock = threading.Lock()
-        self.asr_ingress_epoch: int = 0
-        self.asr_suppress_until: float = 0.0
-        self.streaming_finalized_text: str = ""
+        self.transcript = SpanTranscript(format_span=coordinator.segment_pipeline.prepare)
 
-    def note_modifier_suppress(self, duration_sec: float) -> None:
-        self.asr_suppress_until = time.monotonic() + duration_sec
-
-    def output_suppressed(self) -> bool:
-        return time.monotonic() < self.asr_suppress_until
-
-    def reset_streaming_buffers(self) -> None:
-        self.streaming_finalized_text = ""
-
-    def halt_streaming_capturer(self) -> tuple[str, str]:
-        """Stop the active ASR session and return accumulated text plus the final uncommitted tail.
-
-        Returns:
-            A tuple of (accumulated_committed_text, final_tail) where final_tail is any
-            text that was still provisional at the moment stop() was called. The caller
-            is responsible for handling final_tail appropriately for the current mode.
-        """
-        final_tail = ""
-        with self.asr_feed_lock:
-            self.asr_ingress_epoch += 1
-            if self.asr_session:
-                final_tail = self.asr_session.stop()
-                self.asr_session = None
-        return self.streaming_finalized_text, final_tail
+    def halt_streaming_capturer(self) -> SpanText:
+        if self.asr_session is None:
+            return []
+        tail = self.asr_session.stop()
+        self.asr_session = None
+        return tail
 
     def utterance_idle_seconds(self) -> Optional[float]:
-        with self.asr_feed_lock:
-            session = self.asr_session
-        if session is None:
+        if self.asr_session is None:
             return None
-        return session.utterance_idle_seconds()
+        return self.asr_session.utterance_idle_seconds()
 
     def mark_transcript_active(self) -> None:
-        with self.asr_feed_lock:
-            session = self.asr_session
-        if session is not None:
-            session.mark_transcript_active()
-
-    def shutdown_ingress(self) -> None:
-        with self.asr_feed_lock:
-            self.asr_ingress_epoch += 1
-            if self.asr_session:
-                self.asr_session.stop()
-                self.asr_session = None
+        if self.asr_session is not None:
+            self.asr_session.mark_transcript_active()
 
     def try_open_dictation_stream(self) -> None:
         engine = self.coordinator.asr_engine
@@ -212,108 +151,49 @@ class DictationASRController:
             return
         self.asr_session = engine.create_session(
             self.coordinator.gui_event_loop,
-            self.on_committed,
-            self.on_provisional,
+            self.on_transcript,
             hotwords=self.coordinator.hotword_service.stream_hotwords(),
         )
-        self.asr_ingress_epoch += 1
 
-    def feed_audio_chunk(self, audio_bytes: bytes, sample_rate: int) -> None:
-        if not audio_bytes:
-            return
-        with self.coordinator.state_lock:
-            if self.coordinator.current_state in (DictationState.SHUTTING_DOWN, DictationState.PAUSED):
-                return
-            session = self.coordinator.current_session
-            if session is None or session.mode not in ASR_CHUNK_DICTATION_MODES:
-                return
-            if self.asr_session is None:
-                return
-            epoch = self.asr_ingress_epoch
+    def feed_audio(self, audio_bytes: bytes, sample_rate: int) -> None:
+        if self.asr_session is not None:
+            self.asr_session.add_audio_pcm16(audio_bytes, sample_rate)
 
-        with self.asr_feed_lock:
-            with self.coordinator.state_lock:
-                if epoch != self.asr_ingress_epoch:
-                    return
-                sess = self.asr_session
+    def pause_stream(self) -> None:
+        if self.asr_session is not None:
+            self.asr_session.add_silence(SPAN_GAP_SEC)
 
-            if sess is not None:
-                sess.add_audio_pcm16(audio_bytes, sample_rate)
+    def start_span(self, modifiers: set[DictationModifierId], explicit_modifiers: set[DictationModifierId]) -> None:
+        self.transcript.start_span(modifiers, explicit_modifiers)
+        if self.asr_session is not None:
+            self.asr_session.start_new_span()
 
-    async def on_committed(self, delta: str) -> None:
-        """Called when the TranscriptStateManager promotes new text to committed."""
-        if self.output_suppressed():
-            return
-
+    async def on_transcript(self, committed: SpanText, provisional: SpanText) -> None:
         with self.coordinator.state_lock:
             session = self.coordinator.current_session
-
         if not session or session.mode not in ASR_CHUNK_DICTATION_MODES:
             return
-        if self.coordinator.current_state != DictationState.RECORDING:
-            return
 
-        delta = delta.strip()
-        if not delta:
-            return
-        if is_likely_hallucination_fragment(delta, ""):
-            return
-
-        with self.coordinator.state_lock:
-            live = self.coordinator.current_session
-            if not live or live.session_id != session.session_id:
-                return
-            session = live
-
-        await self.accumulate_committed(delta, session)
-
-    async def accumulate_committed(self, delta: str, session: DictationSession) -> None:
-        processed = self.coordinator.segment_pipeline.prepare_final(delta, session)
-        if not processed:
-            return
+        await self.commit(committed, session)
 
         if session.mode in TRANSCRIPT_UI_MODES:
-            await self.coordinator.event_bus.publish(FinalDictationTextEvent(text=processed, segment_id=str(uuid.uuid4())))
+            partial_text = self.transcript.preview(provisional)
+            if partial_text:
+                await self.coordinator.event_bus.publish(PartialDictationTextEvent(text=partial_text, segment_id=""))
 
-        sep = " " if self.streaming_finalized_text else ""
-        self.streaming_finalized_text += sep + processed
-        updated = session.model_copy(update={"accumulated_text": self.streaming_finalized_text})
+    async def commit(self, committed: SpanText, session: DictationSession) -> None:
+        finished = self.transcript.commit(committed)
         with self.coordinator.state_lock:
             live = self.coordinator.current_session
             if live and live.session_id == session.session_id:
-                self.coordinator.current_session = updated.model_copy(
-                    update={
-                        "active_modifiers": live.active_modifiers,
-                        "explicit_modifiers": live.explicit_modifiers,
-                    }
-                )
+                self.coordinator.current_session = live.model_copy(update={"accumulated_text": self.transcript.render(end=None)})
+        await self.publish_final(finished, session)
 
-    async def on_provisional(self, provisional: str) -> None:
-        """Called when the TranscriptStateManager's provisional tail changes."""
-        if self.output_suppressed():
+    async def publish_final(self, texts: list[str], session: DictationSession) -> None:
+        if session.mode not in TRANSCRIPT_UI_MODES:
             return
-
-        with self.coordinator.state_lock:
-            session = self.coordinator.current_session
-
-        if not session or session.mode not in ASR_CHUNK_DICTATION_MODES:
-            return
-        if session.mode in (DictationMode.HIDDEN, DictationMode.TYPE):
-            return
-        if self.coordinator.current_state != DictationState.RECORDING:
-            return
-        if is_likely_hallucination_fragment(provisional, ""):
-            return
-
-        with self.coordinator.state_lock:
-            live = self.coordinator.current_session
-            if not live or live.session_id != session.session_id:
-                return
-            session = live
-
-        partial_text = self.coordinator.segment_pipeline.prepare_partial(provisional, session)
-        if partial_text:
-            await self.coordinator.event_bus.publish(PartialDictationTextEvent(text=partial_text, segment_id=""))
+        for text in texts:
+            await self.coordinator.event_bus.publish(FinalDictationTextEvent(text=text, segment_id=str(uuid.uuid4())))
 
 
 class DictationLlmRuntime:
@@ -435,7 +315,8 @@ class DictationCoordinator(Service):
             event_loop=gui_event_loop,
         )
 
-        self.segment_pipeline = DictationSegmentPipeline(config.dictation, self.alias_service)
+        self.segment_pipeline = DictationSegmentPipeline(self.alias_service)
+        self.control_gate = DictationControlGate(config.dictation, config.vad.command_pre_roll_buffers)
         self.asr = DictationASRController(self)
         self.llm_runtime = DictationLlmRuntime(self)
 
@@ -445,11 +326,33 @@ class DictationCoordinator(Service):
         self.subscribe(LLMProcessingFailedEvent, self.llm_runtime.handle_failed)
         self.subscribe(DictationCommandParsedEvent, self.handle_dictation_command)
         self.subscribe(LLMProcessingReadyEvent, self.llm_runtime.handle_ready)
-        self.subscribe(DictationModifierPhraseEvent, self.handle_dictation_modifier_phrase)
-        self.subscribe(AudioChunkCapturedEvent, self.handle_audio_chunk)
+        self.subscribe(SegmentedAudioChunkEvent, self.handle_audio_chunk)
+        self.subscribe(UtteranceRecognizedEvent, self.handle_utterance_recognized)
 
-    def handle_audio_chunk(self, event: AudioChunkCapturedEvent) -> None:
-        self.feed_audio_chunk(event.pcm_bytes, event.sample_rate)
+    async def handle_audio_chunk(self, event: SegmentedAudioChunkEvent) -> None:
+        await self.apply_released_audio(
+            self.control_gate.feed_chunk(event.pcm_bytes, event.sample_rate, event.in_utterance, event.closed_utterance_id)
+        )
+
+    async def handle_utterance_recognized(self, event: UtteranceRecognizedEvent) -> None:
+        await self.apply_released_audio(self.control_gate.resolve(event.utterance_id, event.words))
+
+    async def apply_released_audio(self, released_audio: list[ReleasedAudio]) -> None:
+        for released in released_audio:
+            if self.current_state != DictationState.RECORDING:
+                return
+            self.asr.feed_audio(released.pcm_bytes, released.sample_rate)
+            if released.action == "stop":
+                self.control_gate.discard_all()
+                await self.event_bus.publish(DictationStopWordDetectedEvent(mode=str(self.active_mode)))
+                await self.stop_session()
+                return
+            if released.action == "pause":
+                self.asr.pause_stream()
+                await self.pause_session()
+                return
+            if released.action:
+                await self.toggle_modifier(released.action)
 
     @property
     def active_mode(self) -> DictationMode:
@@ -458,9 +361,6 @@ class DictationCoordinator(Service):
 
     def is_active(self) -> bool:
         return self.active_mode != DictationMode.INACTIVE
-
-    def feed_audio_chunk(self, audio_bytes: bytes, sample_rate: int) -> None:
-        self.asr.feed_audio_chunk(audio_bytes, sample_rate)
 
     def set_state(self, new_state: DictationState) -> None:
         """Set ``current_state`` after validating transition (caller must hold ``state_lock``)."""
@@ -523,12 +423,11 @@ class DictationCoordinator(Service):
     def hotwords(self) -> DictationHotwordService:
         return self.hotword_service
 
-    async def handle_dictation_modifier_phrase(self, modifier_phrase: DictationModifierPhraseEvent) -> None:
+    async def toggle_modifier(self, mid: DictationModifierId) -> None:
         with self.state_lock:
             session = self.current_session
             if not session or self.current_state != DictationState.RECORDING:
                 return
-            mid = modifier_phrase.modifier_id
             current_mods = set(session.active_modifiers)
             explicit_mods = set(session.explicit_modifiers)
 
@@ -555,14 +454,10 @@ class DictationCoordinator(Service):
             self.current_session = session.model_copy(
                 update={"active_modifiers": current_mods, "explicit_modifiers": explicit_mods}
             )
+        self.asr.start_span(current_mods, explicit_mods)
         await self.event_bus.publish(
             DictationModifierStateChangedEvent(active=active, active_modifiers=current_mods, display_label=label)
         )
-        if session.mode in ASR_CHUNK_DICTATION_MODES:
-            self.asr.note_modifier_suppress(self.config.dictation.modifier_suppress_sec)
-
-    def clean_text(self, text: str) -> str:
-        return self.segment_pipeline.clean_text(text)
 
     async def publish_modifier_cleared(self) -> None:
         await self.event_bus.publish(DictationModifierStateChangedEvent(active=False, active_modifiers=set(), display_label=""))
@@ -593,6 +488,7 @@ class DictationCoordinator(Service):
             session = self.current_session
             if session is None:
                 return
+            self.control_gate.discard_closed()
             self.set_state(DictationState.RECORDING)
 
         self.asr.mark_transcript_active()
@@ -634,30 +530,19 @@ class DictationCoordinator(Service):
         await self.start_session(DictationMode.AMEND)
 
     async def stop_streaming_mode(self, session: DictationSession) -> None:
-        _, final_tail = self.asr.halt_streaming_capturer()
-        await asyncio.sleep(0)
-        accumulated_text = self.asr.streaming_finalized_text
+        if self.current_state == DictationState.RECORDING:
+            self.asr.feed_audio(self.control_gate.flush(), self.config.audio.sample_rate)
+        tail = self.asr.halt_streaming_capturer()
 
         with self.state_lock:
             live = self.current_session
         if live and live.session_id == session.session_id:
             session = live
-        if session.accumulated_text != accumulated_text:
-            session = session.model_copy(update={"accumulated_text": accumulated_text})
 
-        if final_tail and final_tail.strip():
-            processed_tail = self.segment_pipeline.prepare_final(final_tail.strip(), session)
-            if processed_tail:
-                sep = " " if accumulated_text else ""
-                accumulated_text = accumulated_text + sep + processed_tail
-
-        final_text = accumulated_text
-        if final_text:
-            final_text = remove_stop_trigger_word(final_text, self.config.dictation.stop_trigger)
-            final_text = self.alias_service.apply_substitutions(final_text)
-            final_text = " ".join(final_text.split())
-
-        self.asr.reset_streaming_buffers()
+        await self.asr.commit(tail, session)
+        await self.asr.publish_final(self.asr.transcript.close_spans(end=len(self.asr.transcript.spans)), session)
+        final_text = " ".join(self.asr.transcript.render(end=None).split())
+        session = session.model_copy(update={"accumulated_text": final_text})
 
         amend_clipboard_error = False
         with self.state_lock:
@@ -744,6 +629,10 @@ class DictationCoordinator(Service):
                     if state != DictationState.RECORDING:
                         continue
 
+                if self.control_gate.busy:
+                    self.asr.mark_transcript_active()
+                    continue
+
                 idle = self.asr.utterance_idle_seconds()
                 if idle is None or idle < timeout:
                     continue
@@ -792,6 +681,7 @@ class DictationCoordinator(Service):
                 active_modifiers=initial_modifiers,
                 explicit_modifiers=set(),
             )
+            self.control_gate.discard_closed()
             self.set_state(DictationState.RECORDING)
 
         await self.event_bus.publish(DictationModeDisableOthersEvent(dictation_mode_active=True, dictation_mode=str(mode)))
@@ -803,7 +693,7 @@ class DictationCoordinator(Service):
             )
 
         if mode in ASR_CHUNK_DICTATION_MODES:
-            self.asr.reset_streaming_buffers()
+            self.asr.transcript.reset(initial_modifiers)
             self.asr.try_open_dictation_stream()
 
         if mode == DictationMode.SMART:
@@ -873,7 +763,7 @@ class DictationCoordinator(Service):
 
         self.cancel_type_silence_task()
 
-        self.asr.shutdown_ingress()
+        self.asr.halt_streaming_capturer()
 
         if self.llm_processing_task and not self.llm_processing_task.done():
             self.llm_processing_task.cancel()

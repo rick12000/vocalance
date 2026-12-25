@@ -15,7 +15,7 @@ class TranscriptStateManager:
         self.stability_counts: list[int] = []
         self.committed_word_count: int = 0
         self.total_committed_text: str = ""
-        self.last_sent_committed_len: int = 0
+        self.sent_word_count: int = 0
 
     def update(self, new_hypothesis: str) -> tuple[str, str]:
         new_words = new_hypothesis.split() if new_hypothesis.strip() else []
@@ -63,15 +63,10 @@ class TranscriptStateManager:
         self.stability_counts = []
         self.committed_word_count = 0
         self.total_committed_text = ""
-        self.last_sent_committed_len = 0
+        self.sent_word_count = 0
 
     def extract_delta(self) -> str:
-        full = self.total_committed_text
-        already_sent = self.last_sent_committed_len
-        if len(full) <= already_sent:
-            return ""
-        delta = full[already_sent:]
-        if already_sent > 0 and delta and not delta.startswith(" "):
-            delta = " " + delta
-        self.last_sent_committed_len = len(full)
-        return delta.strip()
+        words = self.total_committed_text.split()
+        delta = words[self.sent_word_count :]
+        self.sent_word_count = max(self.sent_word_count, len(words))
+        return " ".join(delta)

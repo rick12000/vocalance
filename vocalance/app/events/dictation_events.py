@@ -181,13 +181,6 @@ class DictationPausedStateEvent(BaseEvent):
     mode: Literal["type", "smart", "visual", "hidden", "amend"] = Field(description="Active dictation mode")
 
 
-class DictationModifierPhraseEvent(BaseEvent):
-    """Published when Vosk recognizes a configured modifier phrase while dictation is active."""
-
-    modifier_id: DictationModifierId = Field(description="Which modifier phrase matched")
-    raw_recognized_text: str = Field(default="", description="Raw Vosk text for logging")
-
-
 class DictationModifierStateChangedEvent(BaseEvent):
     """Published when the active dictation modifier is toggled, switched, or cleared."""
 

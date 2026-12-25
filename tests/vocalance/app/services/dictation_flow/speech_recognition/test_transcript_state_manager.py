@@ -58,7 +58,7 @@ def test_reset_clears_state(tsm):
     tsm.reset()
     assert tsm.committed_word_count == 0
     assert tsm.total_committed_text == ""
-    assert tsm.last_sent_committed_len == 0
+    assert tsm.sent_word_count == 0
     delta, provisional = tsm.update("fresh start")
     assert delta == ""
     assert provisional == "fresh start"

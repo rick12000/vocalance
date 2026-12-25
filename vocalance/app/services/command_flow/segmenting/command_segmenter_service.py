@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Optional
 
 from vocalance.app.config.app_config import GlobalAppConfig
 from vocalance.app.event_bus import EventBus
@@ -8,6 +9,7 @@ from vocalance.app.events.core_events import (
     AudioChunkCapturedEvent,
     AudioDetectedEvent,
     CommandAudioSegmentReadyEvent,
+    SegmentedAudioChunkEvent,
     SettingsChangedEvent,
 )
 from vocalance.app.services.base_service import Service
@@ -28,13 +30,7 @@ _VOICE_SETTING_PATHS = frozenset({"vad.command_pickup", "vad.command_end_pause"}
 
 
 class CommandSegmenterService(Service):
-    """Segments the captured audio stream into command-length speech clips.
-
-    Subscribes to :class:`AudioChunkCapturedEvent`, runs each chunk through a
-    speech-tuned :class:`UtteranceSegmenter`, and publishes
-    :class:`AudioDetectedEvent` on each speech onset and
-    :class:`CommandAudioSegmentReadyEvent` for each finalized clip.
-    """
+    """Segments captured audio into command clips and per-chunk dictation events."""
 
     def __init__(self, event_bus: EventBus, config: GlobalAppConfig) -> None:
         super().__init__(event_bus)
@@ -46,6 +42,7 @@ class CommandSegmenterService(Service):
         )
         self.audio_processor.noise_floor_percentile = 50
         self.segmenter = self._build_segmenter()
+        self.utterance_count = 0
 
         self.subscribe(AudioChunkCapturedEvent, self._handle_audio_chunk)
         self.subscribe(SettingsChangedEvent, self._handle_settings_changed)
@@ -69,14 +66,34 @@ class CommandSegmenterService(Service):
         return UtteranceSegmenter(segment_config, self.audio_processor, self.config.audio.sample_rate)
 
     def _handle_audio_chunk(self, event: AudioChunkCapturedEvent) -> None:
-        for hit in self.segmenter.feed_pcm_chunk(event.pcm_bytes, event.timestamp, False):
+        hits = self.segmenter.feed_pcm_chunk(event.pcm_bytes, event.timestamp, False)
+        closed_id = None
+        if any(isinstance(hit, Clip) for hit in hits):
+            self.utterance_count += 1
+            closed_id = self.utterance_count
+        self._submit_segmented_chunk(event=event, closed_utterance_id=closed_id)
+        for hit in hits:
             self._dispatch_hit(hit)
+
+    def _submit_segmented_chunk(self, event: AudioChunkCapturedEvent, closed_utterance_id: Optional[int]) -> None:
+        self.event_bus.submit(
+            SegmentedAudioChunkEvent(
+                pcm_bytes=event.pcm_bytes,
+                sample_rate=event.sample_rate,
+                in_utterance=self.segmenter.capturing,
+                closed_utterance_id=closed_utterance_id,
+            )
+        )
 
     def _dispatch_hit(self, hit: SegmentHit) -> None:
         if isinstance(hit, Onset):
             self.event_bus.submit(AudioDetectedEvent(timestamp=hit.ts))
         elif isinstance(hit, Clip):
-            self.event_bus.submit(CommandAudioSegmentReadyEvent(audio_bytes=hit.pcm_bytes, sample_rate=hit.sample_rate))
+            self.event_bus.submit(
+                CommandAudioSegmentReadyEvent(
+                    audio_bytes=hit.pcm_bytes, sample_rate=hit.sample_rate, utterance_id=self.utterance_count
+                )
+            )
 
     def _handle_settings_changed(self, event: SettingsChangedEvent) -> None:
         if _VOICE_SETTING_PATHS.intersection(event.updated_settings):

@@ -5,10 +5,7 @@ import pytest
 from vocalance.app.events.dictation_events import DictationModifierId
 from vocalance.app.services.dictation_flow.postprocess.base_postprocess import apply_base_postprocess
 from vocalance.app.services.dictation_flow.postprocess.modifier_postprocess import apply_modifier_transform, modifier_display_label
-from vocalance.app.services.dictation_flow.postprocess.postprocess_pipeline import (
-    apply_dictation_postprocess,
-    apply_dictation_postprocess_partial,
-)
+from vocalance.app.services.dictation_flow.postprocess.postprocess_pipeline import apply_dictation_postprocess
 from vocalance.app.services.dictation_flow.postprocess.segment_text import clean_dictation_text, remove_formatting
 
 
@@ -89,22 +86,6 @@ def test_apply_modifier_transform_no_modifiers_is_identity() -> None:
 )
 def test_apply_dictation_postprocess(raw: str, modifiers: Optional[set], expected: str) -> None:
     assert apply_dictation_postprocess(raw, modifiers) == expected
-
-
-@pytest.mark.parametrize(
-    "raw,modifier_id,expected",
-    [
-        ("foo bar", None, "foo bar"),
-        ("foo bar", "spelling", "foo bar"),
-        ("foo bar", "upper", "Foo Bar"),
-        ("foo bar", "camel", "FooBar"),
-    ],
-)
-def test_apply_dictation_postprocess_partial_drops_spelling(
-    raw: str, modifier_id: Optional[DictationModifierId], expected: str
-) -> None:
-    modifiers = {modifier_id} if modifier_id else set()
-    assert apply_dictation_postprocess_partial(raw, modifiers) == expected
 
 
 @pytest.mark.parametrize(

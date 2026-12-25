@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import re
-
 
 def is_isolated_stt_noise_fragment(text: str) -> bool:
     t = text.strip()
@@ -28,11 +26,3 @@ def is_likely_hallucination_fragment(text: str, prev_text: str = "") -> bool:
         if len(text) > 10 and ascii_count < len(text) * 0.3:
             return True
     return False
-
-
-def remove_stop_trigger_word(text: str, stop_trigger: str) -> str:
-    if not stop_trigger or not text:
-        return text
-    pattern = r"\b" + re.escape(stop_trigger) + r"\b"
-    result = re.sub(pattern, "", text, flags=re.IGNORECASE)
-    return " ".join(result.split())

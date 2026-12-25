@@ -616,9 +616,9 @@ def xasr_stream_session(mock_xasr_recognizer, stream_loop):
     return XASRStreamSession(
         recognizer=recognizer,
         loop=stream_loop,
-        on_committed=AsyncMock(),
-        on_provisional=AsyncMock(),
+        on_transcript=AsyncMock(),
         xasr_config=XASRConfig(),
+        sample_rate=16000,
     )
 
 

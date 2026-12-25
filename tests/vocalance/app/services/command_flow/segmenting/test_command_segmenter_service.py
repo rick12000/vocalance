@@ -8,6 +8,7 @@ from vocalance.app.events.core_events import (
     AudioChunkCapturedEvent,
     AudioDetectedEvent,
     CommandAudioSegmentReadyEvent,
+    SegmentedAudioChunkEvent,
     SettingsChangedEvent,
 )
 from vocalance.app.services.capture.vad import Clip, Onset
@@ -77,3 +78,19 @@ async def test_quiet_speech_is_captured_without_being_boosted(command_segmenter_
     samples = np.frombuffer(clips[0].pcm_bytes, dtype=np.int16)
     assert len(samples) > 0
     assert int(np.max(np.abs(samples))) < 1000
+
+
+@pytest.mark.asyncio
+async def test_each_utterance_closes_with_the_id_its_clip_carries(
+    command_segmenter_service, event_collector, silence_chunk_bytes, speech_chunk_bytes
+):
+    chunks = event_collector(SegmentedAudioChunkEvent)
+    clips = event_collector(CommandAudioSegmentReadyEvent)
+
+    for chunk in [silence_chunk_bytes] * 2 + [speech_chunk_bytes] + [silence_chunk_bytes] * 8:
+        command_segmenter_service._handle_audio_chunk(AudioChunkCapturedEvent(pcm_bytes=chunk, timestamp=1.0, sample_rate=16000))
+    await asyncio.sleep(0.05)
+
+    assert len(clips) == 1
+    assert [c.closed_utterance_id for c in chunks if c.closed_utterance_id is not None] == [clips[0].utterance_id]
+    assert any(c.in_utterance for c in chunks)

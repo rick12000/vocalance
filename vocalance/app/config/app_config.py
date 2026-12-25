@@ -323,12 +323,6 @@ class DictationConfig(BaseModel):
         ),
     )
 
-    modifier_suppress_sec: float = Field(
-        default=0.55,
-        ge=0.0,
-        le=10.0,
-        description="After a modifier phrase, suppress ASR output for this many seconds to prevent the keyword from being transcribed.",
-    )
     type_silence_monitor_max_seconds: int = Field(
         default=300,
         ge=30,

@@ -8,6 +8,7 @@ from typing import Optional
 import vosk
 
 from vocalance.app.config.app_config import GlobalAppConfig
+from vocalance.app.events.core_events import RecognizedWord
 from vocalance.app.lifecycle.worker import run_blocking
 
 
@@ -37,6 +38,28 @@ class VoskEngine:
         """Thread-off ``recognize_sync`` behind the internal recognizer lock."""
         async with self._recognizer_lock:
             return await run_blocking(self.recognize_sync, audio_bytes, sample_rate, name="vosk-recognize")
+
+    def recognize_words_sync(self, audio_bytes: bytes) -> list[RecognizedWord]:
+        """Run Vosk on one clip and return each word with its start and end time."""
+        if not audio_bytes:
+            return []
+
+        recognizer = vosk.KaldiRecognizer(self._model, self._sample_rate)
+        recognizer.SetWords(True)
+        results = []
+        if recognizer.AcceptWaveform(audio_bytes):
+            results.append(json.loads(recognizer.Result()))
+        results.append(json.loads(recognizer.FinalResult()))
+        return [
+            RecognizedWord(word=word["word"], start=word["start"], end=word["end"])
+            for result in results
+            for word in result.get("result", [])
+        ]
+
+    async def recognize_words(self, audio_bytes: bytes) -> list[RecognizedWord]:
+        """Thread-off ``recognize_words_sync`` behind the internal recognizer lock."""
+        async with self._recognizer_lock:
+            return await run_blocking(self.recognize_words_sync, audio_bytes, name="vosk-recognize-words")
 
     async def shutdown(self) -> None:
         """Release the Kaldi recognizer and model under lock, then collect."""

@@ -1,6 +1,6 @@
 from typing import Any, Dict, Literal, Optional
 
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from vocalance.app.events.base_event import BaseEvent
 
@@ -10,6 +10,33 @@ class CommandAudioSegmentReadyEvent(BaseEvent):
 
     audio_bytes: bytes
     sample_rate: int
+    utterance_id: int = Field(default=0, description="Sequence number shared with SegmentedAudioChunkEvent")
+
+
+class SegmentedAudioChunkEvent(BaseEvent):
+    """A captured chunk annotated with the command segmenter's utterance boundaries."""
+
+    pcm_bytes: bytes
+    sample_rate: int
+    in_utterance: bool = Field(description="True while the segmenter is collecting speech that includes this chunk")
+    closed_utterance_id: Optional[int] = Field(default=None, description="Set on the chunk that completes an utterance")
+
+
+class RecognizedWord(BaseModel):
+    """One Vosk word with its position in seconds from the start of the utterance."""
+
+    model_config = ConfigDict(frozen=True)
+
+    word: str
+    start: float
+    end: float
+
+
+class UtteranceRecognizedEvent(BaseEvent):
+    """Vosk verdict for one utterance. ``words`` is empty outside dictation or when nothing was recognized."""
+
+    utterance_id: int
+    words: list[RecognizedWord] = Field(default_factory=list)
 
 
 class AudioDetectedEvent(BaseEvent):
