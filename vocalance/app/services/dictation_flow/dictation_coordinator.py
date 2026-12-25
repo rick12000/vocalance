@@ -95,6 +95,7 @@ VALID_DICTATION_STATE_TRANSITIONS: dict[DictationState, frozenset[DictationState
 }
 
 logger = logging.getLogger(__name__)
+PAUSE_TOGGLE_COOLDOWN_SEC = 0.6
 
 
 def substitute_alias_placeholders(text: str, alias_map: dict[str, str]) -> str:
@@ -326,7 +327,7 @@ class DictationCoordinator(Service):
         self.llm_runtime = DictationLlmRuntime(self)
 
         self.amend_clipboard_snapshot: Optional[str] = None
-        self._last_pause_toggle_mono: float = 0.0
+        self.last_pause_toggle_mono: float = 0.0
 
         self.subscribe(LLMProcessingCompletedEvent, self.llm_runtime.handle_completed)
         self.subscribe(LLMProcessingFailedEvent, self.llm_runtime.handle_failed)
@@ -339,6 +340,13 @@ class DictationCoordinator(Service):
         if self.current_state == DictationState.RECORDING:
             self.asr.feed_audio(event.pcm_bytes, event.sample_rate)
 
+    def allow_pause_toggle(self) -> bool:
+        now = time.monotonic()
+        if now - self.last_pause_toggle_mono < PAUSE_TOGGLE_COOLDOWN_SEC:
+            return False
+        self.last_pause_toggle_mono = now
+        return True
+
     async def handle_dictation_control(self, event: DictationControlEvent) -> None:
         if self.current_state != DictationState.RECORDING:
             return
@@ -347,10 +355,8 @@ class DictationCoordinator(Service):
             await self.stop_session()
             return
         if event.action == "pause":
-            now = time.monotonic()
-            if now - self._last_pause_toggle_mono < 0.6:
+            if not self.allow_pause_toggle():
                 return
-            self._last_pause_toggle_mono = now
             self.asr.pause_stream()
             await self.pause_session()
             return
@@ -504,10 +510,8 @@ class DictationCoordinator(Service):
         elif isinstance(command, DictationStopCommand):
             await self.stop_session()
         elif isinstance(command, DictationPauseToggleCommand):
-            now = time.monotonic()
-            if now - self._last_pause_toggle_mono < 0.6:
+            if not self.allow_pause_toggle():
                 return
-            self._last_pause_toggle_mono = now
             with self.state_lock:
                 current_state = self.current_state
             if current_state == DictationState.RECORDING:

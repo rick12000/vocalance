@@ -12,16 +12,21 @@ from vocalance.app.config.app_config import GlobalAppConfig
 from vocalance.app.events.core_events import RecognizedWord
 from vocalance.app.lifecycle.worker import run_blocking
 
+MIN_DC_TRIM_SAMPLES = 320
+INT16_MIN = -32768.0
+INT16_MAX = 32767.0
+DEFAULT_SAMPLE_RATE = 16000
 
-def preprocess_command_audio(audio_bytes: bytes, sample_rate: int = 16000) -> bytes:
+
+def preprocess_command_audio(audio_bytes: bytes, sample_rate: int = DEFAULT_SAMPLE_RATE) -> bytes:
     """Losslessly remove DC offset without clipping soft leading consonants."""
     if not audio_bytes:
         return audio_bytes
     samples = np.frombuffer(audio_bytes, dtype=np.int16)
-    if samples.size < 320:
+    if samples.size < MIN_DC_TRIM_SAMPLES:
         return audio_bytes
     centered = samples.astype(np.float32) - float(np.mean(samples))
-    return np.clip(centered, -32768.0, 32767.0).astype(np.int16).tobytes()
+    return np.clip(centered, INT16_MIN, INT16_MAX).astype(np.int16).tobytes()
 
 
 class VoskEngine:
@@ -38,7 +43,7 @@ class VoskEngine:
 
     def build_grammar_recognizer(self, words: Iterable[str]) -> vosk.KaldiRecognizer:
         """Create a lightweight FST-constrained ``KaldiRecognizer`` sharing the loaded model."""
-        vocab = sorted({w.lower().strip() for w in words if w and w.strip()} | {"[unk]"})
+        vocab = sorted({word.lower().strip() for word in words if word and word.strip()} | {"[unk]"})
         return vosk.KaldiRecognizer(self._model, self._sample_rate, json.dumps(vocab))
 
     def recognize_with_recognizer_sync(
@@ -49,7 +54,7 @@ class VoskEngine:
         """Run one specific recognizer on a preprocessed PCM clip and return raw lowercase text."""
         if not audio_bytes:
             return ""
-        cleaned_audio = preprocess_command_audio(audio_bytes, self._sample_rate)
+        cleaned_audio = preprocess_command_audio(audio_bytes=audio_bytes, sample_rate=self._sample_rate)
         recognizer.Reset()
         recognizer.AcceptWaveform(cleaned_audio)
         result = json.loads(recognizer.FinalResult())
@@ -57,7 +62,7 @@ class VoskEngine:
 
     def recognize_sync(self, audio_bytes: bytes, sample_rate: Optional[int] = None) -> str:
         """Run Vosk on one chunk synchronously; returns final text or empty string."""
-        return self.recognize_with_recognizer_sync(self._recognizer, audio_bytes)
+        return self.recognize_with_recognizer_sync(recognizer=self._recognizer, audio_bytes=audio_bytes)
 
     async def recognize(self, audio_bytes: bytes, sample_rate: Optional[int] = None) -> str:
         """Thread-off ``recognize_sync`` behind the internal recognizer lock."""

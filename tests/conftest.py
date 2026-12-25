@@ -425,29 +425,26 @@ async def stt_service(event_bus, app_config, mock_storage_service):
 @pytest_asyncio.fixture
 async def command_speech_service(event_bus, app_config, mock_storage_service):
     """CommandSpeechService wired to a real bus with mocked Vosk recognizers."""
+    from vocalance.app.services.command_flow.speech_recognition.command_speech_service import build_dictation_control_map
+
     service = CommandSpeechService(event_bus, app_config, mock_storage_service)
     service.vosk_engine = Mock()
     service.vosk_engine.recognize = AsyncMock(return_value="copy")
     service.vosk_engine.recognize_sync = Mock(return_value="mark terminal")
     service.vosk_engine.recognize_with_recognizer_sync = Mock(return_value="copy")
     service.vosk_engine.shutdown = AsyncMock()
-    service._cmd_rec = Mock()
-    service._cmd_rec.Reset = Mock()
-    service._cmd_rec.AcceptWaveform = Mock(return_value=False)
-    service._cmd_rec.PartialResult = Mock(return_value='{"partial": ""}')
-    service._cmd_rec.Result = Mock(return_value='{"text": ""}')
-    service._paused_rec = Mock()
-    service._paused_rec.Reset = Mock()
-    service._paused_rec.AcceptWaveform = Mock(return_value=False)
-    service._paused_rec.PartialResult = Mock(return_value='{"partial": ""}')
-    service._paused_rec.Result = Mock(return_value='{"text": ""}')
-    service._dictation_ctrl_rec = Mock()
-    service._dictation_ctrl_rec.Reset = Mock()
-    service._dictation_ctrl_rec.AcceptWaveform = Mock(return_value=False)
-    service._dictation_ctrl_rec.PartialResult = Mock(return_value='{"partial": ""}')
-    service._dictation_ctrl_rec.Result = Mock(return_value='{"text": ""}')
-    service._fast_highway = frozenset({"copy", "paste", "right click"})
-    service._dictation_phrase_to_action = service._build_dictation_control_map()
+    service.cmd_rec = Mock()
+    service.cmd_rec.Reset = Mock()
+    service.cmd_rec.AcceptWaveform = Mock(return_value=False)
+    service.cmd_rec.PartialResult = Mock(return_value='{"partial": ""}')
+    service.cmd_rec.Result = Mock(return_value='{"text": ""}')
+    service.paused_rec = Mock()
+    service.paused_rec.Reset = Mock()
+    service.paused_rec.AcceptWaveform = Mock(return_value=False)
+    service.paused_rec.PartialResult = Mock(return_value='{"partial": ""}')
+    service.paused_rec.Result = Mock(return_value='{"text": ""}')
+    service.fast_highway = frozenset({"copy", "paste", "right click"})
+    service.dictation_phrase_to_action = build_dictation_control_map(app_config)
     return service
 
 

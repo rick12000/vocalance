@@ -87,6 +87,23 @@ def is_repeatable_command(command: BaseCommand) -> bool:
     return isinstance(command, GridShowCommand) and command.click_mode == "click"
 
 
+def recover_trailing_command(
+    normalized: str,
+    triggers: CommandParserTriggers,
+    action_map: Dict[str, object],
+) -> Optional[tuple[str, BaseCommand]]:
+    """Recover an exact command suffix when a stray leading word caused no-match."""
+    words = normalized.split()
+    for split_idx in range(1, len(words)):
+        suffix = " ".join(words[split_idx:])
+        if suffix not in action_map:
+            continue
+        recovered = parse_full_command_text(suffix, triggers, action_map)
+        if isinstance(recovered, BaseCommand):
+            return suffix, recovered
+    return None
+
+
 class CentralizedCommandParser(Service):
     """Orchestrates text → command: min interval gate, pause gate, one action-map load, parse pipeline, publish."""
 
@@ -133,19 +150,17 @@ class CentralizedCommandParser(Service):
             action_map = await load_action_map(self.storage)
             parsed = parse_full_command_text(normalized, self.triggers, action_map)
 
-            # Recover gracefully from a stray leading word (e.g. "ask left desk" -> "left desk")
-            # only when the full phrase did not match anything and a trailing suffix is an exact command.
             if not isinstance(parsed, BaseCommand):
-                words = normalized.split()
-                for i in range(1, len(words)):
-                    suffix = " ".join(words[i:])
-                    if suffix in action_map:
-                        recovered = parse_full_command_text(suffix, self.triggers, action_map)
-                        if isinstance(recovered, BaseCommand):
-                            logger.info("[PARSER] recovered trailing command %r -> %r", normalized, suffix)
-                            normalized = suffix
-                            parsed = recovered
-                            break
+                recovered_match = recover_trailing_command(
+                    normalized=normalized,
+                    triggers=self.triggers,
+                    action_map=action_map,
+                )
+                if recovered_match is not None:
+                    suffix, recovered_command = recovered_match
+                    logger.info("[PARSER] recovered trailing command %r -> %r", normalized, suffix)
+                    normalized = suffix
+                    parsed = recovered_command
 
             if isinstance(parsed, BaseCommand):
                 if self.pause_state_manager and not isinstance(parsed, ResumeCommand):

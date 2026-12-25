@@ -6,21 +6,24 @@ from typing import Iterable, get_args
 from vocalance.app.config.app_config import DictationConfig
 from vocalance.app.events.dictation_events import DictationModifierId
 
+MIN_FRAGMENT_LENGTH = 2
+
 
 def active_dictation_control_phrases(config: DictationConfig) -> tuple[str, ...]:
-    """Return active control phrases while dictating (stop, pause, and 9 modifiers; NOT start words)."""
-    phrases = [config.stop_trigger, config.pause_trigger]
-    for mod in get_args(DictationModifierId):
-        phrases.append(getattr(config, f"modifier_{mod}_phrase"))
+    """Return active control phrases while dictating (stop, pause, and modifiers; never start words)."""
+    raw_phrases = [config.stop_trigger, config.pause_trigger]
+    for modifier in get_args(DictationModifierId):
+        raw_phrases.append(getattr(config, f"modifier_{modifier}_phrase"))
+
     seen: set[str] = set()
-    result: list[str] = []
-    for raw in phrases:
-        norm = " ".join(raw.lower().split())
-        if norm and norm not in seen:
-            seen.add(norm)
-            result.append(norm)
-    result.sort(key=len, reverse=True)
-    return tuple(result)
+    normalized: list[str] = []
+    for raw_phrase in raw_phrases:
+        phrase = " ".join(raw_phrase.lower().split())
+        if phrase and phrase not in seen:
+            seen.add(phrase)
+            normalized.append(phrase)
+    normalized.sort(key=len, reverse=True)
+    return tuple(normalized)
 
 
 def strip_control_words(
@@ -30,32 +33,34 @@ def strip_control_words(
     *,
     strip_trailing_fragments: bool = False,
 ) -> str:
-    """Remove spoken control words and (on stop/pause finalize) trailing partial trigger fragments."""
+    """Remove spoken control words and optionally trailing partial trigger fragments."""
     if not text:
         return text
 
-    out = text
-    phrases = sorted({" ".join(p.lower().split()) for p in control_phrases if p and p.strip()}, key=len, reverse=True)
+    output = text
+    phrases = sorted(
+        {" ".join(phrase.lower().split()) for phrase in control_phrases if phrase and phrase.strip()},
+        key=len,
+        reverse=True,
+    )
     for phrase in phrases:
         pattern = re.compile(rf"(?<!\w){re.escape(phrase)}(?!\w)", re.IGNORECASE)
-        out = pattern.sub("", out)
+        output = pattern.sub("", output)
 
-    out = re.sub(r"\s+([.,;:!?])", r"\1", out)
-    out = re.sub(r"\s{2,}", " ", out).strip()
+    output = re.sub(r"\s+([.,;:!?])", r"\1", output)
+    output = re.sub(r"\s{2,}", " ", output).strip()
 
-    if strip_trailing_fragments and out:
-        triggers = [t.lower().strip() for t in terminal_triggers if t and t.strip()]
-        tokens = out.split()
+    if strip_trailing_fragments and output:
+        triggers = [trigger.lower().strip() for trigger in terminal_triggers if trigger and trigger.strip()]
+        tokens = output.split()
         while tokens:
-            tail_raw = tokens[-1]
-            tail_core = re.sub(r"[^\w]", "", tail_raw).lower()
+            tail_core = re.sub(r"[^\w]", "", tokens[-1]).lower()
             if not tail_core:
                 break
-            is_fragment = any(len(tail_core) >= 2 and trig.startswith(tail_core) for trig in triggers)
-            if is_fragment:
-                tokens.pop()
-            else:
+            is_fragment = any(len(tail_core) >= MIN_FRAGMENT_LENGTH and trigger.startswith(tail_core) for trigger in triggers)
+            if not is_fragment:
                 break
-        out = " ".join(tokens).strip()
+            tokens.pop()
+        output = " ".join(tokens).strip()
 
-    return out
+    return output

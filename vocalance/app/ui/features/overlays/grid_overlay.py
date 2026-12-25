@@ -27,6 +27,7 @@ from vocalance.app.services.keyboard_input_service import KeyboardInputService
 from vocalance.app.services.storage.storage_models import GridClickEvent
 from vocalance.app.ui.qt_theme import theme
 
+GRID_HIGHLIGHT_FRACTION = 0.10
 GRID_DRAG_MOVE_MIN_S = 0.22
 GRID_DRAG_MOVE_MAX_S = 0.85
 GRID_DRAG_MOVE_DIST_DIVISOR = 2200.0
@@ -236,7 +237,7 @@ class QtGridView(QWidget):
 
         painter.fillRect(self.rect(), self.background_color)
 
-        top_n_cells = int(len(rect_map) * 0.10)
+        top_n_cells = int(len(rect_map) * GRID_HIGHLIGHT_FRACTION)
         for ui_number in range(1, top_n_cells + 1):
             if ui_number not in rect_map:
                 continue

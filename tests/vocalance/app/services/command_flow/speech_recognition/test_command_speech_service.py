@@ -33,7 +33,7 @@ async def test_normal_mode_publishes_recognized_command_text(command_speech_serv
 async def test_fast_highway_dispatches_immediately_and_skips_duplicate_segment_ready(
     command_speech_service, command_audio_bytes, event_collector
 ):
-    command_speech_service._cmd_rec.PartialResult = Mock(return_value='{"partial": "right click"}')
+    command_speech_service.cmd_rec.PartialResult = Mock(return_value='{"partial": "right click"}')
     command_speech_service.vosk_engine.recognize_with_recognizer_sync = Mock(return_value="right click")
     recognized = event_collector(CommandTextRecognizedEvent)
 
@@ -147,7 +147,7 @@ async def test_grid_final_digit_fires_immediately_when_no_extension_fits(command
     await command_speech_service.event_bus.publish(GridStateEvent(state="visible", config={"num_rects": 500}))
     await asyncio.sleep(0.05)
 
-    command_speech_service._cmd_rec.PartialResult = Mock(return_value='{"partial": "four one three"}')
+    command_speech_service.cmd_rec.PartialResult = Mock(return_value='{"partial": "four one three"}')
     recognized = event_collector(CommandTextRecognizedEvent)
 
     await command_speech_service.event_bus.publish(
