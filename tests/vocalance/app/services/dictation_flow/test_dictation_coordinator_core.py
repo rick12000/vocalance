@@ -8,7 +8,7 @@ from conftest import skip_if_headless
 skip_if_headless()
 
 from vocalance.app.events.core_events import AudioChunkCapturedEvent
-from vocalance.app.events.dictation_events import DictationSessionEvent
+from vocalance.app.events.dictation_events import DictationControlEvent, DictationSessionEvent
 from vocalance.app.services.dictation_flow.dictation_coordinator import (
     DictationSegmentPipeline,
     TypeSilenceTracker,
@@ -150,3 +150,98 @@ def test_pause_does_not_inject_synthetic_silence(dictation_coordinator):
     spans: list[AudioSpan] = coordinator.asr.drain_spans()
     assert len(spans) == 1
     assert spans[0].samples.size == 1600
+
+
+def test_stop_control_event_excises_stop_word_audio(dictation_coordinator):
+    coordinator = dictation_coordinator
+    coordinator.current_state = DictationState.RECORDING
+    coordinator.current_session = DictationSession(session_id="s", mode=DictationMode.HIDDEN, start_time=0.0)
+    coordinator.asr.buffer.reset()
+    # 1.0s speech (t=10.0..11.0) followed by 0.4s "amber" (t=11.0..11.4)
+    coordinator.handle_audio_chunk(
+        AudioChunkCapturedEvent(pcm_bytes=np.full(16000, 1000, dtype=np.int16).tobytes(), timestamp=11.0, sample_rate=16000)
+    )
+    coordinator.handle_audio_chunk(
+        AudioChunkCapturedEvent(pcm_bytes=np.full(6400, 9000, dtype=np.int16).tobytes(), timestamp=11.4, sample_rate=16000)
+    )
+
+    seen_spans: list[AudioSpan] = []
+
+    class CapturingEngine:
+        def transcribe_spans(self, spans):
+            seen_spans.extend(spans)
+            return [(s, "hello") for s in spans]
+
+    coordinator.asr_engine = CapturingEngine()
+    coordinator.alias_service.extract_aliases = lambda text: (text, {})
+    coordinator.text_service.input_text = AsyncMock()
+
+    asyncio.run(
+        coordinator.handle_dictation_control(DictationControlEvent(action="stop", phrase="amber", start_ts=11.0, end_ts=11.4))
+    )
+
+    assert len(seen_spans) == 1
+    assert seen_spans[0].samples.size == 16000
+    assert coordinator.text_service.input_text.await_args.kwargs["text"] == "hello"
+
+
+def test_modifier_control_event_excises_modifier_audio_and_splits_span(dictation_coordinator):
+    coordinator = dictation_coordinator
+    coordinator.current_state = DictationState.RECORDING
+    coordinator.current_session = DictationSession(session_id="s", mode=DictationMode.HIDDEN, start_time=0.0)
+    coordinator.asr.buffer.reset()
+    coordinator.handle_audio_chunk(
+        AudioChunkCapturedEvent(pcm_bytes=np.full(16000, 1000, dtype=np.int16).tobytes(), timestamp=1.0, sample_rate=16000)
+    )
+    coordinator.handle_audio_chunk(
+        AudioChunkCapturedEvent(pcm_bytes=np.full(6400, 9000, dtype=np.int16).tobytes(), timestamp=1.4, sample_rate=16000)
+    )
+    coordinator.handle_audio_chunk(
+        AudioChunkCapturedEvent(pcm_bytes=np.full(8000, 2000, dtype=np.int16).tobytes(), timestamp=1.9, sample_rate=16000)
+    )
+
+    asyncio.run(
+        coordinator.handle_dictation_control(DictationControlEvent(action="upper", phrase="upper", start_ts=1.0, end_ts=1.4))
+    )
+
+    spans = coordinator.asr.drain_spans()
+    assert [s.samples.size for s in spans] == [16000, 8000]
+    assert spans[0].modifiers == set()
+    assert spans[1].modifiers == {"upper"}
+
+
+def test_text_model_punctuation_runs_before_hotwords_and_skips_type_mode(dictation_coordinator):
+    coordinator = dictation_coordinator
+    coordinator.alias_service.extract_aliases = lambda text: (text, {})
+    coordinator.hotword_service.hotwords = ["VAT", "PostgreSQL"]
+    coordinator.config.stt.parakeet.punctuation_mode = "text_model"
+    fake_punct = type("FakePunct", (), {"punctuate": lambda _self, t: "this uses vat and postgresql."})()
+    coordinator.punctuation_engine = fake_punct
+    coordinator.text_service.input_text = AsyncMock()
+
+    hidden_session = DictationSession(session_id="h", mode=DictationMode.HIDDEN, start_time=0.0)
+    coordinator.current_state = DictationState.TRANSCRIBING
+    coordinator.current_session = hidden_session
+    coordinator.asr.transcribe_spans = AsyncMock(return_value="this uses. vat and postgresql")
+    asyncio.run(coordinator.finalize_recording_session(hidden_session))
+    assert coordinator.text_service.input_text.await_args.kwargs["text"] == "this uses VAT and PostgreSQL."
+
+    # TYPE mode carries {"strip", "diminish"} so text_model punctuation must be skipped.
+    coordinator.text_service.input_text.reset_mock()
+    called = False
+
+    def spy(_self, _t):
+        nonlocal called
+        called = True
+        return "SHOULD NOT RUN."
+
+    coordinator.punctuation_engine = type("SpyPunct", (), {"punctuate": spy})()
+    type_session = DictationSession(
+        session_id="t", mode=DictationMode.TYPE, start_time=0.0, active_modifiers={"strip", "diminish"}
+    )
+    coordinator.current_state = DictationState.TRANSCRIBING
+    coordinator.current_session = type_session
+    coordinator.asr.transcribe_spans = AsyncMock(return_value="hello world")
+    asyncio.run(coordinator.finalize_recording_session(type_session))
+    assert called is False
+    assert coordinator.text_service.input_text.await_args.kwargs["text"] == "hello world"

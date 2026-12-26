@@ -131,6 +131,14 @@ class ParakeetConfig(BaseModel):
         default=True,
         description="Normalize quiet audio chunks before inference (works around upstream sherpa-onnx #4024).",
     )
+    punctuation_mode: Literal["asr", "text_model"] = Field(
+        default="text_model",
+        description=(
+            "Punctuation strategy: 'asr' keeps Parakeet's built-in acoustic punctuation; "
+            "'text_model' strips acoustic punctuation and runs the offline English punctuation/casing model "
+            "(immune to long pauses)."
+        ),
+    )
     type_silence_speech_multiplier: float = Field(
         default=4.0,
         ge=1.5,
@@ -708,6 +716,35 @@ ASR_MODEL_ARTIFACT: ASRModelArtifact = ASRModelArtifact(
 def asr_model_artifact() -> ASRModelArtifact:
     """Return the built-in ASR model artifact descriptor."""
     return ASR_MODEL_ARTIFACT
+
+
+class PunctuationModelArtifact(BaseModel):
+    """Official sherpa-onnx English punctuation & casing model archive (Apache-2.0)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    url: str
+    sha256: str
+    local_folder_name: str
+    model_filename: str
+    vocab_filename: str
+
+
+PUNCTUATION_MODEL_ARTIFACT: PunctuationModelArtifact = PunctuationModelArtifact(
+    url=(
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+        "punctuation-models/sherpa-onnx-online-punct-en-2024-08-06.tar.bz2"
+    ),
+    sha256="9f5e5a72c7d2829635bd074fce92b6bbd5b78da8a52e7ad8ed1be933f366b99d",
+    local_folder_name="sherpa-onnx-online-punct-en-2024-08-06",
+    model_filename="model.onnx",
+    vocab_filename="bpe.vocab",
+)
+
+
+def punctuation_model_artifact() -> PunctuationModelArtifact:
+    """Return the built-in punctuation/casing model artifact descriptor."""
+    return PUNCTUATION_MODEL_ARTIFACT
 
 
 class LLMConfig(BaseModel):

@@ -4,7 +4,7 @@ import math
 import re
 import threading
 from dataclasses import dataclass, field
-from typing import Sequence
+from typing import Optional, Sequence
 
 import numpy as np
 
@@ -175,6 +175,13 @@ def resample_linear_int16(samples: np.ndarray, src_rate: int, dst_rate: int) -> 
 
 
 @dataclass
+class BufferedChunk:
+    samples: np.ndarray
+    start_ts: Optional[float] = None
+    end_ts: Optional[float] = None
+
+
+@dataclass
 class SpanMarker:
     start_sample: int
     modifiers: set[DictationModifierId] = field(default_factory=set)
@@ -194,16 +201,16 @@ class AudioSpan:
 
 
 class SessionAudioBuffer:
-    """Thread-safe in-memory 16 kHz mono int16 buffer with exact modifier span boundaries.
+    """Thread-safe in-memory 16 kHz mono int16 buffer with exact modifier span boundaries
+    and timestamped audio excision (so spoken control words never reach the ASR model).
 
-    16 kHz mono int16 consumes 32 KB/s (~19 MB for a 10-minute session), so buffering
-    locally avoids any disk temp files or streaming queue drops.
+    16 kHz mono int16 consumes 32 KB/s (~19 MB for a 10-minute session).
     """
 
     def __init__(self, sample_rate: int = DEFAULT_SAMPLE_RATE) -> None:
         self.sample_rate = sample_rate
         self._lock = threading.RLock()
-        self._chunks: list[np.ndarray] = []
+        self._chunks: list[BufferedChunk] = []
         self._total_samples = 0
         self._markers: list[SpanMarker] = [SpanMarker(start_sample=0)]
 
@@ -214,7 +221,7 @@ class SessionAudioBuffer:
             self._total_samples = 0
             self._markers = [SpanMarker(start_sample=0, modifiers=mods, explicit_modifiers=set())]
 
-    def append_pcm16(self, audio_bytes: bytes, sample_rate: int) -> None:
+    def append_pcm16(self, audio_bytes: bytes, sample_rate: int, timestamp: Optional[float] = None) -> None:
         if not audio_bytes:
             return
         samples = np.frombuffer(audio_bytes, dtype=np.int16).copy()
@@ -222,8 +229,10 @@ class SessionAudioBuffer:
             return
         if sample_rate != self.sample_rate:
             samples = resample_linear_int16(samples, sample_rate, self.sample_rate)
+        duration_s = float(samples.size) / float(self.sample_rate)
+        start_ts = timestamp - duration_s if timestamp is not None else None
         with self._lock:
-            self._chunks.append(samples)
+            self._chunks.append(BufferedChunk(samples=samples, start_ts=start_ts, end_ts=timestamp))
             self._total_samples += int(samples.size)
 
     def start_span(
@@ -239,6 +248,118 @@ class SessionAudioBuffer:
                     explicit_modifiers=set(explicit_modifiers),
                 )
             )
+
+    def excise_time_range(
+        self,
+        cut_start_ts: float,
+        cut_end_ts: float,
+        *,
+        marker_at_cut: Optional[tuple[set[DictationModifierId], set[DictationModifierId]]] = None,
+    ) -> int:
+        """Remove buffered audio falling inside ``[cut_start_ts, cut_end_ts]``.
+
+        Shifts existing ``SpanMarker`` offsets accordingly. When ``marker_at_cut`` is
+        provided, places a new span marker at the exact cut sample position (used for
+        spoken modifier toggles so the modifier word itself is excised cleanly between
+        the preceding and following spans).
+
+        Returns the number of removed samples.
+        """
+        if cut_end_ts <= cut_start_ts:
+            return 0
+
+        with self._lock:
+            new_chunks: list[BufferedChunk] = []
+            removed_ranges: list[tuple[int, int]] = []
+            old_cursor = 0
+            new_cursor = 0
+            cut_new_pos: Optional[int] = None
+
+            for chunk in self._chunks:
+                n = int(chunk.samples.size)
+                chunk_old_start = old_cursor
+                chunk_old_end = old_cursor + n
+                old_cursor = chunk_old_end
+
+                if chunk.start_ts is None or chunk.end_ts is None or chunk.end_ts <= cut_start_ts or chunk.start_ts >= cut_end_ts:
+                    new_chunks.append(chunk)
+                    new_cursor += n
+                    continue
+
+                span_dur = chunk.end_ts - chunk.start_ts
+                if span_dur <= 0.0:
+                    removed_ranges.append((chunk_old_start, chunk_old_end))
+                    if cut_new_pos is None:
+                        cut_new_pos = new_cursor
+                    continue
+
+                frac_start = max(0.0, min(1.0, (cut_start_ts - chunk.start_ts) / span_dur))
+                frac_end = max(0.0, min(1.0, (cut_end_ts - chunk.start_ts) / span_dur))
+                drop_start = int(round(frac_start * n))
+                drop_end = int(round(frac_end * n))
+
+                if drop_end <= drop_start:
+                    new_chunks.append(chunk)
+                    new_cursor += n
+                    continue
+
+                if drop_start > 0:
+                    prefix = chunk.samples[:drop_start]
+                    prefix_end_ts = chunk.start_ts + (drop_start / float(n)) * span_dur
+                    new_chunks.append(BufferedChunk(samples=prefix, start_ts=chunk.start_ts, end_ts=prefix_end_ts))
+                    new_cursor += drop_start
+
+                if cut_new_pos is None:
+                    cut_new_pos = new_cursor
+                removed_ranges.append((chunk_old_start + drop_start, chunk_old_start + drop_end))
+
+                if drop_end < n:
+                    suffix = chunk.samples[drop_end:]
+                    suffix_start_ts = chunk.start_ts + (drop_end / float(n)) * span_dur
+                    new_chunks.append(BufferedChunk(samples=suffix, start_ts=suffix_start_ts, end_ts=chunk.end_ts))
+                    new_cursor += n - drop_end
+
+            removed_samples = sum(end - start for start, end in removed_ranges)
+            if removed_samples > 0:
+                updated_markers: list[SpanMarker] = []
+                for marker in self._markers:
+                    mapped = marker.start_sample
+                    shift = 0
+                    for r_start, r_end in removed_ranges:
+                        if r_end <= mapped:
+                            shift += r_end - r_start
+                        elif r_start < mapped < r_end:
+                            shift += mapped - r_start
+                            break
+                        else:
+                            break
+                    updated_markers.append(
+                        SpanMarker(
+                            start_sample=max(0, mapped - shift),
+                            modifiers=marker.modifiers,
+                            explicit_modifiers=marker.explicit_modifiers,
+                        )
+                    )
+                self._chunks = new_chunks
+                self._total_samples = new_cursor
+                self._markers = updated_markers
+
+            if marker_at_cut is not None:
+                mods, explicit_mods = marker_at_cut
+                insert_pos = self._total_samples if cut_new_pos is None else cut_new_pos
+                new_marker = SpanMarker(
+                    start_sample=insert_pos,
+                    modifiers=set(mods),
+                    explicit_modifiers=set(explicit_mods),
+                )
+                self._markers.append(new_marker)
+                self._markers.sort(key=lambda m: m.start_sample)
+
+            return removed_samples
+
+    def truncate_from(self, ts: float) -> int:
+        """Drop all buffered audio at or after wall-clock timestamp ``ts``."""
+        return self.excise_time_range(ts, math.inf)
 
     def total_samples(self) -> int:
         with self._lock:
@@ -257,7 +378,7 @@ class SessionAudioBuffer:
                 self._markers = [SpanMarker(start_sample=0)]
                 return []
 
-            full_int16 = np.concatenate(self._chunks)
+            full_int16 = np.concatenate([chunk.samples for chunk in self._chunks])
             markers = list(self._markers)
             sample_rate = self.sample_rate
             self._chunks.clear()

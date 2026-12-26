@@ -7,6 +7,7 @@ from vocalance.app.config.app_config import DictationConfig
 from vocalance.app.events.dictation_events import DictationModifierId
 
 MIN_FRAGMENT_LENGTH = 2
+_PUNCT_CHARS = ".,;:!?"
 
 
 def active_dictation_control_phrases(config: DictationConfig) -> tuple[str, ...]:
@@ -26,6 +27,24 @@ def active_dictation_control_phrases(config: DictationConfig) -> tuple[str, ...]
     return tuple(normalized)
 
 
+def _strip_single_phrase(text: str, phrase: str, *, always_strip_trailing_punct: bool) -> str:
+    """Remove occurrences of ``phrase`` without leaving orphaned punctuation glued onto prior punctuation."""
+    pattern = re.compile(rf"(?<!\w){re.escape(phrase)}(?!\w)([.,;:!?]*)", re.IGNORECASE)
+
+    def _replace(match: re.Match[str]) -> str:
+        trailing_punct = match.group(1)
+        if not trailing_punct or always_strip_trailing_punct:
+            return ""
+        # Keep trailing punctuation only when the preceding non-space character is NOT already punctuation
+        # (so "hello world upper." -> "hello world.", while "yes. upper." -> "yes.").
+        before = text[: match.start()].rstrip()
+        if before and before[-1] in _PUNCT_CHARS:
+            return ""
+        return trailing_punct
+
+    return pattern.sub(_replace, text)
+
+
 def strip_control_words(
     text: str,
     control_phrases: Iterable[str],
@@ -33,34 +52,48 @@ def strip_control_words(
     *,
     strip_trailing_fragments: bool = False,
 ) -> str:
-    """Remove spoken control words and optionally trailing partial trigger fragments."""
+    """Fallback cleanup for spoken control words and trailing partial trigger fragments.
+
+    Primary removal happens at the audio layer via timestamped excision before ASR;
+    this pass handles rare misses without leaving orphaned punctuation like ``?.``,
+    ``.?,`` or ``,.`` behind.
+    """
     if not text:
         return text
 
-    output = text
+    terminal_set = {" ".join(t.lower().split()) for t in terminal_triggers if t and t.strip()}
     phrases = sorted(
         {" ".join(phrase.lower().split()) for phrase in control_phrases if phrase and phrase.strip()},
         key=len,
         reverse=True,
     )
+
+    output = text
     for phrase in phrases:
-        pattern = re.compile(rf"(?<!\w){re.escape(phrase)}(?!\w)", re.IGNORECASE)
-        output = pattern.sub("", output)
+        output = _strip_single_phrase(output, phrase, always_strip_trailing_punct=(phrase in terminal_set))
 
     output = re.sub(r"\s+([.,;:!?])", r"\1", output)
     output = re.sub(r"\s{2,}", " ", output).strip()
 
     if strip_trailing_fragments and output:
-        triggers = [trigger.lower().strip() for trigger in terminal_triggers if trigger and trigger.strip()]
         tokens = output.split()
         while tokens:
             tail_core = re.sub(r"[^\w]", "", tokens[-1]).lower()
             if not tail_core:
                 break
-            is_fragment = any(len(tail_core) >= MIN_FRAGMENT_LENGTH and trigger.startswith(tail_core) for trigger in triggers)
+            is_fragment = any(len(tail_core) >= MIN_FRAGMENT_LENGTH and trigger.startswith(tail_core) for trigger in terminal_set)
             if not is_fragment:
                 break
             tokens.pop()
         output = " ".join(tokens).strip()
+
+    # Final guard: collapse stray mismatched trailing punctuation (e.g. ",.", ".?", "?.") while preserving "...".
+    output = re.sub(
+        r"([.,;:!?]{2,})$",
+        lambda m: (
+            m.group(0) if m.group(0) == "..." else ("?" if "?" in m.group(0) else ("!" if "!" in m.group(0) else m.group(0)[0]))
+        ),
+        output,
+    )
 
     return output

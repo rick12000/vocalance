@@ -11,6 +11,8 @@ class CommandAudioSegmentReadyEvent(BaseEvent):
     audio_bytes: bytes
     sample_rate: int
     utterance_id: int = Field(default=0, description="Sequence number shared with SegmentedAudioChunkEvent")
+    start_ts: float = Field(default=0.0, description="Wall-clock onset timestamp of the spoken segment")
+    end_ts: float = Field(default=0.0, description="Wall-clock end timestamp when the segment closed")
 
 
 class SegmentedAudioChunkEvent(BaseEvent):

@@ -77,3 +77,50 @@ def test_session_audio_buffer_resamples_mismatched_rate():
     buf = SessionAudioBuffer(sample_rate=16000)
     buf.append_pcm16(np.zeros(4800, dtype=np.int16).tobytes(), 48000)
     assert buf.total_samples() == pytest.approx(1600, abs=1)
+
+
+def test_session_audio_buffer_excises_control_word_and_places_modifier_marker():
+    sr = 16000
+    buf = SessionAudioBuffer(sample_rate=sr)
+    buf.reset(set())
+    # 0.0-1.0s: speech before modifier (amp 1000)
+    # 1.0-1.4s: spoken modifier "upper" (amp 9000)
+    # 1.4-2.0s: speech after modifier (amp 2000)
+    buf.append_pcm16(np.full(16000, 1000, dtype=np.int16).tobytes(), sr, timestamp=1.0)
+    buf.append_pcm16(np.full(6400, 9000, dtype=np.int16).tobytes(), sr, timestamp=1.4)
+    buf.append_pcm16(np.full(9600, 2000, dtype=np.int16).tobytes(), sr, timestamp=2.0)
+
+    removed = buf.excise_time_range(1.0, 1.4, marker_at_cut=({"upper"}, {"upper"}))
+    assert removed == 6400
+    spans = buf.drain_spans()
+    assert [s.samples.size for s in spans] == [16000, 9600]
+    assert spans[0].modifiers == set()
+    assert spans[1].modifiers == {"upper"}
+    # Confirm amp 9000 samples were completely removed.
+    assert max(float(np.max(np.abs(s.samples))) for s in spans) < 0.2
+
+
+def test_session_audio_buffer_excises_sub_chunk_boundary_and_truncates_stop():
+    sr = 16000
+    buf = SessionAudioBuffer(sample_rate=sr)
+    buf.reset(set())
+    # Single 1.0s chunk from t=10.0 to t=11.0; stop word starts at t=10.6.
+    buf.append_pcm16(np.full(16000, 1000, dtype=np.int16).tobytes(), sr, timestamp=11.0)
+
+    removed = buf.truncate_from(10.6)
+    assert removed == pytest.approx(6400, abs=1)
+    assert buf.total_samples() == pytest.approx(9600, abs=1)
+
+
+def test_session_audio_buffer_modifier_as_first_word():
+    sr = 16000
+    buf = SessionAudioBuffer(sample_rate=sr)
+    buf.reset(set())
+    buf.append_pcm16(np.full(4800, 9000, dtype=np.int16).tobytes(), sr, timestamp=0.3)
+    buf.append_pcm16(np.full(8000, 2000, dtype=np.int16).tobytes(), sr, timestamp=0.8)
+
+    buf.excise_time_range(0.0, 0.3, marker_at_cut=({"capitals"}, {"capitals"}))
+    spans = buf.drain_spans()
+    assert len(spans) == 1
+    assert spans[0].modifiers == {"capitals"}
+    assert spans[0].samples.size == 8000

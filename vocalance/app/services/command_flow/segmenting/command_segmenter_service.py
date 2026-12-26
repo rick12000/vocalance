@@ -43,6 +43,7 @@ class CommandSegmenterService(Service):
         self.audio_processor.noise_floor_percentile = 50
         self.segmenter = self._build_segmenter()
         self.utterance_count = 0
+        self._active_onset_ts: Optional[float] = None
 
         self.subscribe(AudioChunkCapturedEvent, self._handle_audio_chunk)
         self.subscribe(SettingsChangedEvent, self._handle_settings_changed)
@@ -73,7 +74,7 @@ class CommandSegmenterService(Service):
             closed_id = self.utterance_count
         self._submit_segmented_chunk(event=event, closed_utterance_id=closed_id)
         for hit in hits:
-            self._dispatch_hit(hit)
+            self._dispatch_hit(hit, event.timestamp)
 
     def _submit_segmented_chunk(self, event: AudioChunkCapturedEvent, closed_utterance_id: Optional[int]) -> None:
         self.event_bus.submit(
@@ -85,15 +86,26 @@ class CommandSegmenterService(Service):
             )
         )
 
-    def _dispatch_hit(self, hit: SegmentHit) -> None:
+    def _dispatch_hit(self, hit: SegmentHit, chunk_ts: float) -> None:
         if isinstance(hit, Onset):
+            self._active_onset_ts = hit.ts
             self.event_bus.submit(AudioDetectedEvent(timestamp=hit.ts))
         elif isinstance(hit, Clip):
-            duration_ms = len(hit.pcm_bytes) / (2.0 * hit.sample_rate) * 1000.0
+            duration_s = len(hit.pcm_bytes) / (2.0 * hit.sample_rate)
+            duration_ms = duration_s * 1000.0
+            clip_start_ts = chunk_ts - duration_s
+            onset_ts = self._active_onset_ts
+            self._active_onset_ts = None
+            # Small 20 ms attack pad avoids nibbling the tail of a word spoken right before "amber".
+            start_ts = max(clip_start_ts, onset_ts - 0.02) if onset_ts is not None else clip_start_ts
             logger.info("[VAD] clip closed id=%d duration=%.0f ms", self.utterance_count, duration_ms)
             self.event_bus.submit(
                 CommandAudioSegmentReadyEvent(
-                    audio_bytes=hit.pcm_bytes, sample_rate=hit.sample_rate, utterance_id=self.utterance_count
+                    audio_bytes=hit.pcm_bytes,
+                    sample_rate=hit.sample_rate,
+                    utterance_id=self.utterance_count,
+                    start_ts=start_ts,
+                    end_ts=chunk_ts,
                 )
             )
 

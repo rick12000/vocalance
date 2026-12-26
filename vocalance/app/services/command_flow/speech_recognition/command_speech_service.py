@@ -286,9 +286,15 @@ class CommandSpeechService(Service):
         if self.vosk_engine is None:
             return
         if self.worker is None or not self.worker.is_alive():
-            self.process_segment_ready_sync(event.audio_bytes, event.sample_rate, event.utterance_id)
+            self.process_segment_ready_sync(
+                event.audio_bytes,
+                event.sample_rate,
+                event.utterance_id,
+                start_ts=event.start_ts,
+                end_ts=event.end_ts,
+            )
             return
-        self.enqueue_work(("ready", event.audio_bytes, event.sample_rate, event.utterance_id))
+        self.enqueue_work(("ready", event.audio_bytes, event.sample_rate, event.utterance_id, event.start_ts, event.end_ts))
 
     def worker_loop(self) -> None:
         while True:
@@ -317,8 +323,8 @@ class CommandSpeechService(Service):
                         _, pcm_bytes, in_utterance, closed_id = item  # type: ignore[misc]
                         self.process_stream_chunk_sync(pcm_bytes, in_utterance, closed_id)
                     elif item[0] == "ready":
-                        _, pcm_bytes, sample_rate, utterance_id = item  # type: ignore[misc]
-                        self.process_segment_ready_sync(pcm_bytes, sample_rate, utterance_id)
+                        _, pcm_bytes, sample_rate, utterance_id, start_ts, end_ts = item  # type: ignore[misc]
+                        self.process_segment_ready_sync(pcm_bytes, sample_rate, utterance_id, start_ts=start_ts, end_ts=end_ts)
             except Exception:
                 logger.exception("Vosk worker error")
 
@@ -487,7 +493,14 @@ class CommandSpeechService(Service):
         recognizer.Reset()
         self.emit_event(CommandTextRecognizedEvent(text=text, processing_time_ms=elapsed_ms, engine=engine_name, mode="command"))
 
-    def process_segment_ready_sync(self, audio_bytes: bytes, sample_rate: int, utterance_id: int) -> None:
+    def process_segment_ready_sync(
+        self,
+        audio_bytes: bytes,
+        sample_rate: int,
+        utterance_id: int,
+        start_ts: float = 0.0,
+        end_ts: float = 0.0,
+    ) -> None:
         if (utterance_id > 0 and utterance_id == self.last_dispatched_utterance_id) or not audio_bytes:
             return
 
@@ -510,7 +523,23 @@ class CommandSpeechService(Service):
             action = dict_map.get(text)
             if action is not None:
                 logger.info("[DICT-CTRL] %r -> action=%s (%.1f ms)", text, action, elapsed_ms)
-                self.emit_event(DictationControlEvent(action=action, phrase=text))
+                clip_duration_s = end_ts - start_ts if (start_ts > 0.0 and end_ts > start_ts) else 0.0
+                # Only excise when the clip is plausibly a standalone command word/phrase (not merged with prior speech).
+                max_standalone_s = 0.65 * max(1, len(text.split())) + 0.45
+                if 0.0 < clip_duration_s <= max_standalone_s:
+                    ctrl_start: Optional[float] = start_ts
+                    ctrl_end: Optional[float] = end_ts
+                else:
+                    ctrl_start = None
+                    ctrl_end = None
+                    if clip_duration_s > max_standalone_s:
+                        logger.debug(
+                            "[DICT-CTRL] skipping audio excision for merged clip (%.2fs > %.2fs) phrase=%r",
+                            clip_duration_s,
+                            max_standalone_s,
+                            text,
+                        )
+                self.emit_event(DictationControlEvent(action=action, phrase=text, start_ts=ctrl_start, end_ts=ctrl_end))
             else:
                 logger.debug("[DICT-CTRL-SKIP] %r (%.1f ms)", text, elapsed_ms)
             return

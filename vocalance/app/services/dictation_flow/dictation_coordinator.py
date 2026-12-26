@@ -55,6 +55,7 @@ from vocalance.app.services.dictation_flow.postprocess.segment_text import remov
 from vocalance.app.services.dictation_flow.span_transcript import Span, render_spans
 from vocalance.app.services.dictation_flow.speech_recognition.audio_chunker import AudioSpan, SessionAudioBuffer
 from vocalance.app.services.dictation_flow.speech_recognition.parakeet_engine import ParakeetEngine
+from vocalance.app.services.dictation_flow.speech_recognition.punctuation_engine import PunctuationEngine
 from vocalance.app.services.dictation_flow.text_input_service import DictationTextInput
 from vocalance.app.services.dictation_flow.types import DictationMode, DictationSession, DictationState, LLMSession
 from vocalance.app.services.keyboard_input_service import KeyboardInputService
@@ -191,13 +192,31 @@ class DictationBatchASRController:
         self.buffer.reset(initial_modifiers)
         self.silence_tracker.reset()
 
-    def feed_audio(self, audio_bytes: bytes, sample_rate: int, track_silence: bool = False) -> None:
-        self.buffer.append_pcm16(audio_bytes, sample_rate)
+    def feed_audio(
+        self,
+        audio_bytes: bytes,
+        sample_rate: int,
+        track_silence: bool = False,
+        timestamp: Optional[float] = None,
+    ) -> None:
+        self.buffer.append_pcm16(audio_bytes, sample_rate, timestamp=timestamp)
         if track_silence:
             self.silence_tracker.feed_pcm16(audio_bytes)
 
     def start_span(self, modifiers: set[DictationModifierId], explicit_modifiers: set[DictationModifierId]) -> None:
         self.buffer.start_span(modifiers, explicit_modifiers)
+
+    def excise_time_range(
+        self,
+        start_ts: float,
+        end_ts: float,
+        *,
+        marker_at_cut: Optional[tuple[set[DictationModifierId], set[DictationModifierId]]] = None,
+    ) -> int:
+        return self.buffer.excise_time_range(start_ts, end_ts, marker_at_cut=marker_at_cut)
+
+    def truncate_from(self, ts: float) -> int:
+        return self.buffer.truncate_from(ts)
 
     def trailing_silence_seconds(self) -> Optional[float]:
         return self.silence_tracker.trailing_silence_seconds()
@@ -331,6 +350,7 @@ class DictationCoordinator(Service):
         self.llm_processing_task: Optional[asyncio.Task] = None
 
         self.asr_engine: Optional[ParakeetEngine] = None
+        self.punctuation_engine: Optional[PunctuationEngine] = None
 
         self.text_service = DictationTextInput(config=config.dictation, input_service=input_service)
 
@@ -376,7 +396,7 @@ class DictationCoordinator(Service):
             if self.current_state != DictationState.RECORDING:
                 return
             track_silence = self.current_session is not None and self.current_session.mode == DictationMode.TYPE
-        self.asr.feed_audio(event.pcm_bytes, event.sample_rate, track_silence=track_silence)
+        self.asr.feed_audio(event.pcm_bytes, event.sample_rate, track_silence=track_silence, timestamp=event.timestamp)
 
     def allow_pause_toggle(self) -> bool:
         now = time.monotonic()
@@ -391,15 +411,22 @@ class DictationCoordinator(Service):
                 return
             mode = self.active_mode
         if event.action == "stop":
+            if event.start_ts is not None:
+                removed = self.asr.truncate_from(event.start_ts)
+                logger.debug("Excised %d samples for spoken stop word %r", removed, event.phrase)
             await self.event_bus.publish(DictationStopWordDetectedEvent(mode=str(mode)))
             await self.stop_session()
             return
         if event.action == "pause":
             if not self.allow_pause_toggle():
                 return
+            if event.start_ts is not None and event.end_ts is not None:
+                removed = self.asr.excise_time_range(event.start_ts, event.end_ts)
+                logger.debug("Excised %d samples for spoken pause word %r", removed, event.phrase)
             await self.pause_session()
             return
-        await self.toggle_modifier(event.action)
+        cut_range = (event.start_ts, event.end_ts) if event.start_ts is not None and event.end_ts is not None else None
+        await self.toggle_modifier(event.action, cut_range=cut_range)
 
     @property
     def active_mode(self) -> DictationMode:
@@ -431,6 +458,17 @@ class DictationCoordinator(Service):
         except Exception:
             logger.exception("Failed to load ParakeetEngine")
             return False
+
+        if cfg.stt.parakeet.punctuation_mode == "text_model":
+
+            def load_punct() -> PunctuationEngine:
+                return PunctuationEngine(config=cfg)
+
+            try:
+                self.punctuation_engine = await run_blocking(load_punct, name="punct-load")
+            except Exception:
+                logger.exception("Failed to load PunctuationEngine; falling back to ASR punctuation")
+                self.punctuation_engine = None
 
         text_init_result = self.text_service.initialize()
 
@@ -470,7 +508,11 @@ class DictationCoordinator(Service):
     def hotwords(self) -> DictationHotwordService:
         return self.hotword_service
 
-    async def toggle_modifier(self, mid: DictationModifierId) -> None:
+    async def toggle_modifier(
+        self,
+        mid: DictationModifierId,
+        cut_range: Optional[tuple[float, float]] = None,
+    ) -> None:
         with self.state_lock:
             session = self.current_session
             if not session or self.current_state != DictationState.RECORDING:
@@ -501,7 +543,15 @@ class DictationCoordinator(Service):
             self.current_session = session.model_copy(
                 update={"active_modifiers": current_mods, "explicit_modifiers": explicit_mods}
             )
-        self.asr.start_span(current_mods, explicit_mods)
+        if cut_range is not None:
+            removed = self.asr.excise_time_range(
+                cut_range[0],
+                cut_range[1],
+                marker_at_cut=(current_mods, explicit_mods),
+            )
+            logger.debug("Excised %d samples for spoken modifier %r", removed, mid)
+        else:
+            self.asr.start_span(current_mods, explicit_mods)
         await self.event_bus.publish(
             DictationModifierStateChangedEvent(active=active, active_modifiers=current_mods, display_label=label)
         )
@@ -590,6 +640,20 @@ class DictationCoordinator(Service):
             self._terminal_triggers,
             strip_trailing_fragments=True,
         )
+        with self.state_lock:
+            active_mods = set(self.current_session.active_modifiers) if self.current_session else set(session.active_modifiers)
+        use_text_punct = (
+            self.punctuation_engine is not None
+            and self.config.stt.parakeet.punctuation_mode == "text_model"
+            and self.config.dictation.enable_dictation_formatting
+            and not (active_mods & {"strip", "diminish"})
+            and bool(stripped)
+        )
+        if use_text_punct and self.punctuation_engine is not None:
+            try:
+                stripped = await run_blocking(self.punctuation_engine.punctuate, stripped, name="punctuate")
+            except Exception:
+                logger.exception("PunctuationEngine failed; keeping ASR punctuation")
         final_text = self.hotword_service.apply_corrections(stripped)
 
         with self.state_lock:
@@ -836,6 +900,10 @@ class DictationCoordinator(Service):
             await self.agentic_service.shutdown()
         await self.alias_service.shutdown()
         await self.hotword_service.shutdown()
+
+        if self.punctuation_engine is not None:
+            await self.punctuation_engine.shutdown()
+            self.punctuation_engine = None
 
         if self.asr_engine is not None:
             await self.asr_engine.shutdown()

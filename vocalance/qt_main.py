@@ -267,6 +267,26 @@ async def run_initialization(
             raise asyncio.CancelledError()
         logger.info("Parakeet TDT model download complete")
 
+    if config.stt.parakeet.punctuation_mode == "text_model":
+        from vocalance.app.services.dictation_flow.speech_recognition.punctuation_engine import (
+            download_punctuation_model,
+            punctuation_assets_ready,
+        )
+
+        if not punctuation_assets_ready(config):
+            logger.info("Punctuation model files not found — downloading from sherpa-onnx releases")
+            progress.update_sub_step(sub_step_name="Downloading punctuation model...", progress=0.5)
+            try:
+                punct_ready = await download_punctuation_model(
+                    config,
+                    cancel_event=lifecycle.cancel_token.threading_event(),
+                    progress_cb=lambda msg: progress.update_sub_step(sub_step_name=msg, progress=0.55),
+                )
+            except Exception:
+                logger.exception("Punctuation model download failed; dictation will fall back to ASR punctuation")
+            else:
+                logger.info("Punctuation model download finished: ready=%s", punct_ready)
+
     from vocalance.app.utils.llm_dep_check import llm_deps_available
 
     if llm_deps_available() and not config.llm.uses_local_endpoint():

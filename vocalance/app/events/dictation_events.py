@@ -187,3 +187,5 @@ class DictationControlEvent(BaseEvent):
 
     action: DictationControlAction = Field(description="Control action to execute")
     phrase: str = Field(default="", description="Matched control phrase")
+    start_ts: Optional[float] = Field(default=None, description="Wall-clock start timestamp of the spoken control audio")
+    end_ts: Optional[float] = Field(default=None, description="Wall-clock end timestamp of the spoken control audio")
