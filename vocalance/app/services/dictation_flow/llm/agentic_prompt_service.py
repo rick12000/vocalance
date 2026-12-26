@@ -40,8 +40,8 @@ DEFAULT_PROMPT_STEPS: List[str] = [
         f"{NON_NEGOTIABLE_CONSTRAINTS}"
         "### Your only task\n\n"
         f"{NUMBERS_AND_DATES_BRIEF}"
-        "Break long runs into paragraphs. Use bullet points or a numbered list when the text lists parallel "
-        "items or steps. Keep the user's wording, tone, detail, and order of ideas intact.\n"
+        "Break long runs into paragraphs. Use bullet or numbered lists only for clear enumerations "
+        "(e.g., shopping lists, checklists, or to-do lists). Keep the user's wording, tone, detail, and order of ideas intact.\n"
     ),
 ]
 
@@ -86,8 +86,8 @@ CLARITY_FORMAT_PROMPT_STEPS: List[str] = [
         f"{NON_NEGOTIABLE_CONSTRAINTS}"
         "### Your only task\n\n"
         f"{NUMBERS_AND_DATES_BRIEF}"
-        "Actively structure the output. Put parallel ideas in bullet points. Use numbered lists for sequences. "
-        "Break long text into paragraphs. Do not invent facts.\n"
+        "Break long text into paragraphs. Use bullet or numbered lists only for clear enumerations "
+        "(e.g., shopping lists, checklists, or to-do lists). Do not invent facts.\n"
     ),
 ]
 

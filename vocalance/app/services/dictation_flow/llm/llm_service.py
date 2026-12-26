@@ -334,6 +334,7 @@ class LLMService(Service):
         for step_index, step_prompt in enumerate(steps):
             messages = message_builder(step_index, step_prompt, current_text)
             stop_sequences = dictation_stop_sequences_for_messages(messages)
+            temperature = 0.2 if is_dictation_formatter_messages(messages) else 0.7
             try:
                 raw = await run_blocking(
                     chat_completions_sync,
@@ -343,6 +344,7 @@ class LLMService(Service):
                     cfg.max_tokens,
                     cfg.local_endpoint_timeout_sec,
                     stop_sequences or None,
+                    temperature,
                     name="llm-endpoint-chat",
                 )
             except OpenAICompatibleChatError as exc:

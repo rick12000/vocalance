@@ -425,13 +425,13 @@ class LLMSamplingProfile(BaseModel):
 
 
 FORMATTER_SAMPLING = LLMSamplingProfile(
-    temperature=0.5,
+    temperature=0.2,
     top_p=0.9,
     top_k=40,
     min_p=0.05,
     presence_penalty=0.0,
     frequency_penalty=0.0,
-    repeat_penalty=1.06,
+    repeat_penalty=1.0,
 )
 
 
@@ -787,12 +787,12 @@ class LLMConfig(BaseModel):
 
     n_threads: Optional[int] = Field(
         default=None,
-        description="Threads for token generation (None = auto: cpu_count - 1, max 6)",
+        description="Threads for token generation (None = auto: clamp(int(cpu_count * 0.75), 4, 12))",
     )
 
     n_threads_batch: Optional[int] = Field(
         default=None,
-        description="Threads for prompt processing (None = auto: same as n_threads). CRITICAL for performance!",
+        description="Threads for prompt processing (None = auto: same as n_threads).",
     )
 
     n_batch: int = Field(
@@ -861,14 +861,14 @@ class LLMConfig(BaseModel):
     type_k: int = Field(
         default=1,
         ge=0,
-        le=2,
-        description="KV cache key type: 0=f32, 1=f16 (recommended), 2=q8_0. Lower = faster with less memory",
+        le=8,
+        description="KV cache key type (llama.cpp ggml_type): 0=f32, 1=f16 (recommended), 2=q4_0, 8=q8_0.",
     )
     type_v: int = Field(
         default=1,
         ge=0,
-        le=2,
-        description="KV cache value type: 0=f32, 1=f16 (recommended), 2=q8_0. Lower = faster with less memory",
+        le=8,
+        description="KV cache value type (llama.cpp ggml_type): 0=f32, 1=f16 (recommended), 2=q4_0, 8=q8_0.",
     )
 
     generation_timeout_sec: float = Field(default=45.0, description="Max time for generation before timeout")

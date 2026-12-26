@@ -19,8 +19,9 @@ def test_allowlist_defaults_to_qwen35_2b_with_thinking_off():
     assert default.stream_starts_in_reasoning is False
     assert default.active_sampling().temperature == 1.0
     assert default.active_sampling().presence_penalty == 2.0
-    assert default.formatter_sampling_profile().temperature == 0.5
+    assert default.formatter_sampling_profile().temperature == 0.2
     assert default.formatter_sampling_profile().top_p == 0.9
+    assert default.formatter_sampling_profile().repeat_penalty == 1.0
     assert default.amend_sampling_profile().temperature == 1.0
 
 

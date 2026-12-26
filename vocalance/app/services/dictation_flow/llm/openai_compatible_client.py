@@ -55,6 +55,7 @@ def chat_completions_sync(
     max_tokens: int,
     timeout_sec: float,
     stop: Optional[List[str]] = None,
+    temperature: float = 0.2,
 ) -> str:
     url = normalize_chat_completions_url(base_url)
     base_body: Dict[str, Any] = {
@@ -62,7 +63,7 @@ def chat_completions_sync(
         "messages": messages,
         "max_tokens": max_tokens,
         "stream": False,
-        "temperature": 0.7,
+        "temperature": temperature,
     }
     with httpx.Client(timeout=timeout_sec) as client:
         if stop:
