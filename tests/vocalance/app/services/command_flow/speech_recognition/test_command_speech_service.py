@@ -49,7 +49,7 @@ async def test_low_confidence_command_is_dropped(command_speech_service, command
 async def test_fast_highway_dispatches_immediately_and_skips_duplicate_segment_ready(
     command_speech_service, command_audio_bytes, event_collector
 ):
-    command_speech_service.stream_rec.PartialResult = Mock(return_value='{"partial": "right click"}')
+    command_speech_service.spotter_rec.PartialResult = Mock(return_value='{"partial": "right click"}')
     command_speech_service.vosk_engine.recognize_open_with_confidence_sync = Mock(return_value=("right click", 1.0))
     recognized = event_collector(CommandTextRecognizedEvent)
 
@@ -143,16 +143,12 @@ async def test_duplicate_stuttered_word_is_collapsed(command_speech_service, com
 
 
 @pytest.mark.asyncio
-async def test_grid_highway_fires_with_high_confidence_and_drops_low_confidence(command_speech_service, event_collector):
-    await command_speech_service.event_bus.publish(GridStateEvent(state="visible", config={"num_rects": 4000}))
-    await asyncio.sleep(0.05)
-
+async def test_fast_highway_vetoes_when_full_lm_disagrees_or_low_confidence(command_speech_service, event_collector):
     recognized = event_collector(CommandTextRecognizedEvent)
 
-    # Low-confidence partial must NOT fire.
-    command_speech_service.stream_rec.PartialResult = Mock(
-        return_value='{"partial": "five one two", "partial_result": [{"word": "five", "conf": 0.40}, {"word": "one", "conf": 0.95}, {"word": "two", "conf": 0.95}]}'
-    )
+    # Disagreement: spotter proposes "right click" but full LM hears "click".
+    command_speech_service.spotter_rec.PartialResult = Mock(return_value='{"partial": "right click"}')
+    command_speech_service.vosk_engine.recognize_open_with_confidence_sync = Mock(return_value=("click", 0.95))
     await command_speech_service.event_bus.publish(
         SegmentedAudioChunkEvent(pcm_bytes=b"\x01\x00" * 480, sample_rate=16000, in_utterance=True, closed_utterance_id=None)
     )
@@ -162,10 +158,51 @@ async def test_grid_highway_fires_with_high_confidence_and_drops_low_confidence(
     await asyncio.sleep(0.05)
     assert recognized == []
 
-    # High-confidence partial fires immediately on the full-LM grid stream.
-    command_speech_service.stream_rec.PartialResult = Mock(
-        return_value='{"partial": "five one two", "partial_result": [{"word": "five", "conf": 0.98}, {"word": "one", "conf": 0.99}, {"word": "two", "conf": 1.0}]}'
+    # Same vetoed candidate must not trigger another full-LM decode on the next chunk.
+    assert command_speech_service.vosk_engine.recognize_open_with_confidence_sync.call_count == 1
+    await command_speech_service.event_bus.publish(
+        SegmentedAudioChunkEvent(pcm_bytes=b"\x01\x00" * 480, sample_rate=16000, in_utterance=True, closed_utterance_id=None)
     )
+    await asyncio.sleep(0.05)
+    assert command_speech_service.vosk_engine.recognize_open_with_confidence_sync.call_count == 1
+
+    # Low confidence: full LM agrees on text but confidence is below threshold.
+    command_speech_service.spotter_rec.PartialResult = Mock(return_value='{"partial": "copy"}')
+    command_speech_service.vosk_engine.recognize_open_with_confidence_sync = Mock(return_value=("copy", 0.40))
+    await command_speech_service.event_bus.publish(
+        SegmentedAudioChunkEvent(pcm_bytes=b"\x01\x00" * 480, sample_rate=16000, in_utterance=True, closed_utterance_id=None)
+    )
+    await command_speech_service.event_bus.publish(
+        SegmentedAudioChunkEvent(pcm_bytes=b"\x01\x00" * 480, sample_rate=16000, in_utterance=True, closed_utterance_id=None)
+    )
+    await asyncio.sleep(0.05)
+    assert recognized == []
+
+
+@pytest.mark.asyncio
+async def test_grid_highway_fires_with_high_confidence_and_drops_low_confidence(command_speech_service, event_collector):
+    await command_speech_service.event_bus.publish(GridStateEvent(state="visible", config={"num_rects": 4000}))
+    await asyncio.sleep(0.05)
+
+    recognized = event_collector(CommandTextRecognizedEvent)
+
+    # Low-confidence full-LM verification must NOT fire.
+    command_speech_service.spotter_rec.PartialResult = Mock(return_value='{"partial": "five one two"}')
+    command_speech_service.vosk_engine.recognize_open_with_confidence_sync = Mock(return_value=("five one two", 0.40))
+    await command_speech_service.event_bus.publish(
+        SegmentedAudioChunkEvent(pcm_bytes=b"\x01\x00" * 480, sample_rate=16000, in_utterance=True, closed_utterance_id=None)
+    )
+    await command_speech_service.event_bus.publish(
+        SegmentedAudioChunkEvent(pcm_bytes=b"\x01\x00" * 480, sample_rate=16000, in_utterance=True, closed_utterance_id=None)
+    )
+    await asyncio.sleep(0.05)
+    assert recognized == []
+
+    # Utterance closes and resets veto state; next utterance verifies and fires immediately.
+    await command_speech_service.event_bus.publish(
+        SegmentedAudioChunkEvent(pcm_bytes=b"\x00\x00" * 480, sample_rate=16000, in_utterance=False, closed_utterance_id=19)
+    )
+    command_speech_service.vosk_engine.recognize_open_with_confidence_sync = Mock(return_value=("five one two", 0.98))
     await command_speech_service.event_bus.publish(
         SegmentedAudioChunkEvent(pcm_bytes=b"\x01\x00" * 480, sample_rate=16000, in_utterance=True, closed_utterance_id=None)
     )

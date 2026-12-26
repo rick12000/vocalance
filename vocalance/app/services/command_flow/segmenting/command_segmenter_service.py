@@ -25,7 +25,7 @@ from vocalance.app.services.capture.vad import (
 logger = logging.getLogger(__name__)
 
 PICKUP_MARGIN = {"quiet": 1.6, "normal": 2.2, "noisy": 3.5}
-PAUSE_CHUNKS = {"short": 5, "medium": 8, "long": 12}
+PAUSE_CHUNKS = {"short": 4, "medium": 7, "long": 10}
 _VOICE_SETTING_PATHS = frozenset({"vad.command_pickup", "vad.command_end_pause"})
 
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import json
-from typing import Optional
+from typing import Iterable, Optional
 
 import numpy as np
 import vosk
@@ -75,6 +75,11 @@ class VoskEngine:
         recognizer.SetWords(True)
         recognizer.SetPartialWords(True)
         return recognizer
+
+    def build_grammar_recognizer(self, words: Iterable[str]) -> vosk.KaldiRecognizer:
+        """Create a lightweight FST candidate spotter sharing the loaded model (never executes directly)."""
+        vocab = sorted({word.lower().strip() for word in words if word and word.strip()} | {"[unk]"})
+        return vosk.KaldiRecognizer(self._model, self._sample_rate, json.dumps(vocab))
 
     def recognize_with_confidence_sync(
         self,

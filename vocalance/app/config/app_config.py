@@ -918,7 +918,7 @@ class VADConfig(BaseModel):
     )
     command_end_pause: Literal["short", "medium", "long"] = Field(
         default="short",
-        description="Silence after a command before it is sent. short is 150 ms, medium is 240 ms, long is 360 ms.",
+        description="Silence after a command before it is sent. short is 120 ms, medium is 210 ms, long is 300 ms.",
     )
     command_energy_threshold: float = Field(
         default=0.0005,
@@ -1015,7 +1015,7 @@ class CommandParserConfig(BaseModel):
         description="Minimum milliseconds between executed parsed commands; later commands in the window are ignored.",
     )
     min_command_confidence: float = Field(
-        default=0.60,
+        default=0.50,
         ge=0.0,
         le=1.0,
         description="Minimum Vosk per-word confidence required to accept a command or grid utterance.",
