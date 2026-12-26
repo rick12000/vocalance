@@ -15,6 +15,8 @@ logger = logging.getLogger(__name__)
 MAX_PROMPT_TEXT_LENGTH = 8000
 MAX_ALIAS_KEY_LENGTH = 100
 MAX_ALIAS_VALUE_LENGTH = 2000
+MAX_SKILL_DESCRIPTION_LENGTH = 500
+MAX_SKILL_CONTENT_LENGTH = 16000
 MAX_SOUND_MAPPING_PHRASE_LENGTH = 200
 
 
@@ -157,6 +159,29 @@ class DictationHotwordData(StorageData):
             return parse_hotword_text("\n".join(value))
         except HotwordValidationError as exc:
             raise ValueError(str(exc)) from exc
+
+
+class DictationSkill(BaseModel):
+    """User-defined skill loaded into Amend mode when a local endpoint is active."""
+
+    id: str
+    description: str = Field(..., max_length=MAX_SKILL_DESCRIPTION_LENGTH)
+    content: str = Field(..., max_length=MAX_SKILL_CONTENT_LENGTH)
+    created_at: str
+
+    @field_validator("description", "content")
+    @classmethod
+    def require_non_empty(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("Skill description and content must not be empty")
+        return trimmed
+
+
+class DictationSkillsData(StorageData):
+    """Storage model for user-defined Amend skills (empty by default)."""
+
+    skills: List[DictationSkill] = Field(default_factory=list, description="List of user-defined Amend skills")
 
 
 class DictationAliasData(StorageData):

@@ -331,6 +331,9 @@ class VocalanceMainWindow(QMainWindow):
         if subtitle:
             self._sync_header_subtitle(subtitle)
 
+        if hasattr(self, "sidebar_buttons") and tab_name in self.sidebar_buttons:
+            self.sidebar_button_manager.select(self.sidebar_buttons[tab_name])
+
         cached = self._tab_views.get(tab_name)
 
         if cached is None:

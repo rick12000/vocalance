@@ -17,6 +17,7 @@ from vocalance.app.ui.components.layouts import (
 )
 from vocalance.app.ui.features.dictation.alias_subview import QtDictationAliasSubView
 from vocalance.app.ui.features.dictation.hotword_subview import QtHotwordSubView
+from vocalance.app.ui.features.dictation.skill_subview import QtSkillsSubView
 from vocalance.app.ui.qt_theme import theme
 from vocalance.app.utils.llm_dep_check import llm_deps_available
 
@@ -331,6 +332,7 @@ class QtDictationView(QWidget):
         self.dictation_controller = None
         self.alias_controller = None
         self.hotword_controller = None
+        self.skill_controller = None
         self.tab_buttons: Dict[str, TabButton] = {}
 
         self.setup_main_ui()
@@ -352,6 +354,12 @@ class QtDictationView(QWidget):
         self.hotword_controller = controller
         self.hotwords_sub_view.set_controller(controller)
 
+    def set_skill_controller(self, controller: Any) -> None:
+        """Set the skill controller and connect to the skills sub-view."""
+        self.skill_controller = controller
+        if self.skills_sub_view is not None:
+            self.skills_sub_view.set_controller(controller)
+
     def setup_main_ui(self) -> None:
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
@@ -360,6 +368,7 @@ class QtDictationView(QWidget):
         self.prompts_sub_view: Optional[QtPromptsSubView] = QtPromptsSubView() if self.llm_enabled else None
         self.aliases_sub_view = QtDictationAliasSubView()
         self.hotwords_sub_view = QtHotwordSubView()
+        self.skills_sub_view: Optional[QtSkillsSubView] = QtSkillsSubView() if self.llm_enabled else None
 
         self.setup_tab_menu()
         main_layout.addWidget(self.tab_menu_widget)
@@ -372,6 +381,8 @@ class QtDictationView(QWidget):
             self.stacked_widget.addWidget(self.prompts_sub_view)
         self.stacked_widget.addWidget(self.aliases_sub_view)
         self.stacked_widget.addWidget(self.hotwords_sub_view)
+        if self.skills_sub_view is not None:
+            self.stacked_widget.addWidget(self.skills_sub_view)
         self.select_tab("Prompts" if self.llm_enabled else "Aliases")
 
     def setup_tab_menu(self) -> None:
@@ -396,6 +407,7 @@ class QtDictationView(QWidget):
         tab_names = ["Aliases", "Hot Words"]
         if self.llm_enabled:
             tab_names.insert(0, "Prompts")
+            tab_names.append("Skills")
         for tab_name in tab_names:
             btn = TabButton(tab_name)
             btn.clicked.connect(lambda checked, name=tab_name: self.select_tab(name))
@@ -418,6 +430,8 @@ class QtDictationView(QWidget):
             self.stacked_widget.setCurrentWidget(self.aliases_sub_view)
         elif tab_name == "Hot Words":
             self.stacked_widget.setCurrentWidget(self.hotwords_sub_view)
+        elif tab_name == "Skills" and self.skills_sub_view is not None:
+            self.stacked_widget.setCurrentWidget(self.skills_sub_view)
 
         self.logger.debug(f"Selected tab: {tab_name}")
 

@@ -52,6 +52,7 @@ from vocalance.app.services.dictation_flow.postprocess.coordinator_segment_filte
 from vocalance.app.services.dictation_flow.postprocess.modifier_postprocess import modifier_display_label
 from vocalance.app.services.dictation_flow.postprocess.postprocess_pipeline import apply_dictation_postprocess
 from vocalance.app.services.dictation_flow.postprocess.segment_text import remove_formatting
+from vocalance.app.services.dictation_flow.skill_service import DictationSkillService
 from vocalance.app.services.dictation_flow.span_transcript import Span, render_spans
 from vocalance.app.services.dictation_flow.speech_recognition.audio_chunker import (
     AudioSpan,
@@ -373,6 +374,7 @@ class DictationLlmRuntime:
                 llm_session.raw_text,
                 stream_session_id=sid,
                 hotwords=hotwords,
+                skills=llm_session.skills or None,
             )
         else:
             await self.coordinator.llm_service.process_dictation_streaming(
@@ -441,6 +443,11 @@ class DictationCoordinator(Service):
 
         self.alias_service = DictationAliasService(event_bus=event_bus, storage=storage, event_loop=gui_event_loop)
         self.hotword_service = DictationHotwordService(
+            event_bus=event_bus,
+            storage=storage,
+            event_loop=gui_event_loop,
+        )
+        self.skill_service = DictationSkillService(
             event_bus=event_bus,
             storage=storage,
             event_loop=gui_event_loop,
@@ -533,6 +540,7 @@ class DictationCoordinator(Service):
                 self.agentic_service.initialize(),
                 self.alias_service.initialize(),
                 self.hotword_service.initialize(),
+                self.skill_service.initialize(),
                 return_exceptions=True,
             )
             results.append(text_init_result)
@@ -541,6 +549,7 @@ class DictationCoordinator(Service):
             results = await asyncio.gather(
                 self.alias_service.initialize(),
                 self.hotword_service.initialize(),
+                self.skill_service.initialize(),
                 return_exceptions=True,
             )
             results.append(text_init_result)
@@ -562,6 +571,10 @@ class DictationCoordinator(Service):
     @property
     def hotwords(self) -> DictationHotwordService:
         return self.hotword_service
+
+    @property
+    def skills(self) -> DictationSkillService:
+        return self.skill_service
 
     async def toggle_modifier(
         self,
@@ -715,6 +728,11 @@ class DictationCoordinator(Service):
 
         amend_clipboard_error = False
         hotwords_snapshot = tuple(self.hotword_service.get_hotwords())
+        skills_snapshot = (
+            self.skill_service.get_amend_skills()
+            if session.mode == DictationMode.AMEND and self.config.llm.uses_local_endpoint()
+            else ()
+        )
         with self.state_lock:
             if self.current_state == DictationState.SHUTTING_DOWN:
                 return
@@ -744,6 +762,7 @@ class DictationCoordinator(Service):
                         prompt_steps=prompt_steps,
                         clipboard_text=self.amend_clipboard_snapshot if session.mode == DictationMode.AMEND else None,
                         hotwords=hotwords_snapshot,
+                        skills=skills_snapshot,
                     )
             else:
                 self.current_session = None
@@ -952,6 +971,7 @@ class DictationCoordinator(Service):
             await self.agentic_service.shutdown()
         await self.alias_service.shutdown()
         await self.hotword_service.shutdown()
+        await self.skill_service.shutdown()
 
         if self.asr_engine is not None:
             await self.asr_engine.shutdown()

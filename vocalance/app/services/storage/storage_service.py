@@ -18,6 +18,7 @@ from vocalance.app.services.storage.storage_models import (
     CommandsData,
     DictationAliasData,
     DictationHotwordData,
+    DictationSkillsData,
     GridClicksData,
     MarksData,
     SoundMappingsData,
@@ -61,6 +62,7 @@ class StorageService:
             SoundMappingsData: os.path.join(config.storage.sound_model_dir, "sound_mappings.json"),
             DictationAliasData: os.path.join(config.storage.user_data_root, "dictation", "aliases.json"),
             DictationHotwordData: os.path.join(config.storage.user_data_root, "dictation", "hotwords.json"),
+            DictationSkillsData: os.path.join(config.storage.user_data_root, "dictation", "skills.json"),
         }
 
         self.ensure_directories()

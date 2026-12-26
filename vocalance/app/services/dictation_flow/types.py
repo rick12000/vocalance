@@ -5,6 +5,7 @@ from enum import StrEnum
 from pydantic import BaseModel, ConfigDict, Field
 
 from vocalance.app.events.dictation_events import DictationModifierId
+from vocalance.app.services.dictation_flow.llm.amend_skills import AmendSkill
 
 
 class DictationMode(StrEnum):
@@ -44,3 +45,4 @@ class LLMSession(BaseModel):
     prompt_steps: list[str] = Field(default_factory=list)
     clipboard_text: str | None = None
     hotwords: tuple[str, ...] = ()
+    skills: tuple[AmendSkill, ...] = ()

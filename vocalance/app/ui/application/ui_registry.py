@@ -16,6 +16,7 @@ from vocalance.app.ui.features.dictation.alias_controller import QtDictationAlia
 from vocalance.app.ui.features.dictation.controller import QtDictationController
 from vocalance.app.ui.features.dictation.hotword_controller import QtHotwordController
 from vocalance.app.ui.features.dictation.popup_controller import QtDictationPopupController
+from vocalance.app.ui.features.dictation.skill_controller import QtSkillController
 from vocalance.app.ui.features.dictation.view import QtDictationView
 from vocalance.app.ui.features.marks.controller import QtMarksController
 from vocalance.app.ui.features.marks.view import QtMarksView
@@ -52,6 +53,11 @@ class UiRegistry:
         self.dictation_controller = QtDictationController(event_bus, config)
         self.dictation_alias_controller = QtDictationAliasController(event_bus)
         self.hotword_controller = QtHotwordController(event_bus)
+        self.skill_controller = QtSkillController(
+            event_bus,
+            config,
+            on_open_settings=lambda: self._main_window.show_tab("Settings"),
+        )
         self.settings_controller = QtSettingsController(event_bus, config)
 
         self.dictation_popup_controller: Optional[QtDictationPopupController] = QtDictationPopupController(event_bus)
@@ -86,6 +92,7 @@ class UiRegistry:
             view.set_controller(self.dictation_controller)
             view.set_alias_controller(self.dictation_alias_controller)
             view.set_hotword_controller(self.hotword_controller)
+            view.set_skill_controller(self.skill_controller)
             return view
         if tab_name == "Settings":
             view = QtSettingsView()
@@ -107,6 +114,7 @@ class UiRegistry:
             "grid_controller",
             "commands_controller",
             "settings_controller",
+            "skill_controller",
             "hotword_controller",
             "dictation_alias_controller",
             "dictation_controller",

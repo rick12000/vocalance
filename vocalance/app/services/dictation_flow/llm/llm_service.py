@@ -18,6 +18,12 @@ from vocalance.app.lifecycle.cancellation import CancellationToken
 from vocalance.app.lifecycle.worker import run_blocking, schedule_on_loop
 from vocalance.app.services.base_service import Service
 from vocalance.app.services.dictation_flow.hotwords import format_hotwords_prompt_suffix
+from vocalance.app.services.dictation_flow.llm.amend_skills import (
+    AmendSkill,
+    build_skill_selection_messages,
+    format_skills_for_amend_system,
+    resolve_selected_skills,
+)
 from vocalance.app.services.dictation_flow.llm.dictation_llm_output import (
     dictation_stop_sequences_for_messages,
     postprocess_llm_completion,
@@ -506,14 +512,65 @@ class LLMService(Service):
             stream_session_id=None,
         )
 
+    async def select_skills_for_amend(
+        self,
+        clipboard_text: str,
+        spoken_prompt: str,
+        skills: Sequence[AmendSkill],
+    ) -> List[AmendSkill]:
+        """Ask the local endpoint which skills apply to this independent Amend request."""
+        cfg = self.config.llm
+        selection_messages = build_skill_selection_messages(clipboard_text, spoken_prompt, skills)
+        try:
+            raw_selection = await run_blocking(
+                chat_completions_sync,
+                cfg.local_endpoint_base_url,
+                cfg.local_endpoint_model.strip(),
+                selection_messages,
+                128,
+                cfg.local_endpoint_timeout_sec,
+                None,
+                0.0,
+                name="llm-endpoint-skill-select",
+            )
+        except Exception as exc:
+            logger.warning("Amend skill selection failed; continuing without skills: %s", exc)
+            return []
+        selected = resolve_selected_skills(raw_selection, skills)
+        logger.debug("Amend skill selection chose %d/%d skills", len(selected), len(skills))
+        return selected
+
     async def process_amend_streaming(
         self,
         clipboard_text: str,
         spoken_prompt: str,
         stream_session_id: Optional[str] = None,
         hotwords: Optional[Sequence[str]] = None,
+        skills: Optional[Sequence[AmendSkill]] = None,
     ) -> Optional[str]:
-        """Run a single-pass amend transform using only the dedicated amend system prompt."""
+        """Run a single-pass amend transform using only the dedicated amend system prompt.
+
+        When using a local OpenAI-compatible endpoint with saved skills, runs an upfront
+        skill-selection call containing only skill descriptions and injects the full
+        content of any selected skills into this independent amend request.
+        """
+        if self.config.llm.provider == "local_endpoint" and self.config.llm.uses_local_endpoint() and skills:
+            async with self.request_lock:
+                selected_skills = await self.select_skills_for_amend(clipboard_text, spoken_prompt, skills)
+                messages = self.build_amend_messages(
+                    clipboard_text,
+                    spoken_prompt,
+                    hotwords=hotwords,
+                    selected_skills=selected_skills,
+                )
+                return await self.complete_via_local_endpoint(
+                    steps=[""],
+                    initial_text=spoken_prompt,
+                    fallback_text=spoken_prompt,
+                    agentic_prompt="",
+                    message_builder=lambda _idx, _step, _text: messages,
+                )
+
         messages = self.build_amend_messages(clipboard_text, spoken_prompt, hotwords=hotwords)
         return await self.run_chat_completion(
             messages=messages,
@@ -535,8 +592,12 @@ class LLMService(Service):
         clipboard_text: str,
         spoken_prompt: str,
         hotwords: Optional[Sequence[str]] = None,
+        selected_skills: Optional[Sequence[AmendSkill]] = None,
     ) -> List[Dict[str, str]]:
         system_parts = [AMEND_SYSTEM_BASE, OUTPUT_SLOP_AND_FORMATTING_RULE]
+        skills_section = format_skills_for_amend_system(selected_skills or ())
+        if skills_section:
+            system_parts.append(skills_section)
         dictionary_suffix = format_hotwords_prompt_suffix(hotwords or ())
         if dictionary_suffix:
             system_parts.append(dictionary_suffix.strip())

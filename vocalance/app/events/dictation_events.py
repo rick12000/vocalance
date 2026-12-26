@@ -158,6 +158,26 @@ class DictationHotwordUiOperationEvent(BaseEvent):
     text: str = ""
 
 
+class DictationSkillListUpdatedEvent(BaseEvent):
+    """Published when the saved Amend skills list changes."""
+
+    skills: List[Dict[str, Any]] = Field(
+        default_factory=list, description="Saved skills with id, description, content, created_at"
+    )
+
+
+DictationSkillUiOp = Literal["add", "update", "delete", "refresh_list"]
+
+
+class DictationSkillUiOperationEvent(BaseEvent):
+    """UI-originated skill mutations; handled by ``DictationSkillService``."""
+
+    op: DictationSkillUiOp
+    skill_id: str = ""
+    description: str = ""
+    content: str = ""
+
+
 class DictationStopWordDetectedEvent(BaseEvent):
     """Event fired when the dictation stop word is detected."""
 
