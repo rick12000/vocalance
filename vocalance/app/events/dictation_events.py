@@ -162,8 +162,15 @@ class DictationSkillListUpdatedEvent(BaseEvent):
     """Published when the saved Amend skills list changes."""
 
     skills: List[Dict[str, Any]] = Field(
-        default_factory=list, description="Saved skills with id, description, content, created_at"
+        default_factory=list,
+        description="Saved skills with id, name, description, content, created_at",
     )
+
+
+class DictationSkillSaveFailedEvent(BaseEvent):
+    """Published when a skill add/update is rejected and storage is left unchanged."""
+
+    message: str = Field(description="Why the skill was not saved")
 
 
 DictationSkillUiOp = Literal["add", "update", "delete", "refresh_list"]
@@ -174,8 +181,7 @@ class DictationSkillUiOperationEvent(BaseEvent):
 
     op: DictationSkillUiOp
     skill_id: str = ""
-    description: str = ""
-    content: str = ""
+    raw_text: str = ""
 
 
 class DictationStopWordDetectedEvent(BaseEvent):

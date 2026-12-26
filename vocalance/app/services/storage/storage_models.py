@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 MAX_PROMPT_TEXT_LENGTH = 8000
 MAX_ALIAS_KEY_LENGTH = 100
 MAX_ALIAS_VALUE_LENGTH = 2000
+MAX_SKILL_NAME_LENGTH = 100
 MAX_SKILL_DESCRIPTION_LENGTH = 500
 MAX_SKILL_CONTENT_LENGTH = 16000
 MAX_SOUND_MAPPING_PHRASE_LENGTH = 200
@@ -165,6 +166,7 @@ class DictationSkill(BaseModel):
     """User-defined skill loaded into Amend mode when a local endpoint is active."""
 
     id: str
+    name: str = Field(default="", max_length=MAX_SKILL_NAME_LENGTH)
     description: str = Field(..., max_length=MAX_SKILL_DESCRIPTION_LENGTH)
     content: str = Field(..., max_length=MAX_SKILL_CONTENT_LENGTH)
     created_at: str
@@ -176,6 +178,15 @@ class DictationSkill(BaseModel):
         if not trimmed:
             raise ValueError("Skill description and content must not be empty")
         return trimmed
+
+    @model_validator(mode="after")
+    def ensure_name(self) -> "DictationSkill":
+        trimmed = self.name.strip()
+        if not trimmed:
+            # Backward compatibility for skills created before the name field existed.
+            trimmed = self.description[:MAX_SKILL_NAME_LENGTH].strip()
+        self.name = trimmed
+        return self
 
 
 class DictationSkillsData(StorageData):

@@ -4,6 +4,7 @@ import json
 import re
 from typing import Dict, List, Sequence
 
+import yaml
 from pydantic import BaseModel, ConfigDict
 
 SKILL_SELECTION_SYSTEM_PROMPT = (
@@ -13,7 +14,37 @@ SKILL_SELECTION_SYSTEM_PROMPT = (
     "If no skills apply, reply with []."
 )
 
+SKILL_PLACEHOLDER_EXAMPLE = (
+    "---\n"
+    "name: slack-update\n"
+    "description: Use when turning notes into a concise Slack update.\n"
+    "---\n\n"
+    "Start with a one-line status.\n"
+    "Keep it brief and avoid jargon."
+)
+
+SKILL_FORMAT_HINT = "YAML frontmatter (name + description), then instructions — see example below."
+
+MAX_SKILL_NAME_LENGTH = 100
+MAX_SKILL_DESCRIPTION_LENGTH = 500
+MAX_SKILL_CONTENT_LENGTH = 16000
+
 _JSON_ARRAY_RE = re.compile(r"\[[^\]]*\]")
+_FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n(.*))?\Z", re.DOTALL)
+
+
+class SkillParseError(ValueError):
+    """Raised when a skill document is missing valid YAML frontmatter or body."""
+
+
+class ParsedSkill(BaseModel):
+    """Parsed YAML-frontmatter skill document."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    description: str
+    content: str
 
 
 class AmendSkill(BaseModel):
@@ -22,8 +53,58 @@ class AmendSkill(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     id: str
+    name: str
     description: str
     content: str
+
+
+def parse_skill_document(raw_text: str) -> ParsedSkill:
+    """Parse a markdown skill document with YAML frontmatter (``name``, ``description``) and body."""
+    text = (raw_text or "").strip()
+    if not text:
+        raise SkillParseError("Skill text cannot be empty.")
+
+    match = _FRONTMATTER_RE.match(text)
+    if match is None:
+        raise SkillParseError("Start with YAML frontmatter delimited by --- lines containing name and description.")
+
+    raw_yaml, raw_body = match.group(1), match.group(2) or ""
+    try:
+        meta = yaml.safe_load(raw_yaml)
+    except yaml.YAMLError as exc:
+        raise SkillParseError(f"Invalid YAML frontmatter: {exc}") from exc
+
+    if not isinstance(meta, dict):
+        raise SkillParseError("YAML frontmatter must contain key-value pairs for name and description.")
+
+    name = str(meta.get("name") or "").strip()
+    description = str(meta.get("description") or "").strip()
+    content = raw_body.strip()
+
+    if not name:
+        raise SkillParseError("Frontmatter must include a non-empty 'name'.")
+    if not description:
+        raise SkillParseError("Frontmatter must include a non-empty 'description'.")
+    if not content:
+        raise SkillParseError("Skill instructions below the frontmatter cannot be empty.")
+    if len(name) > MAX_SKILL_NAME_LENGTH:
+        raise SkillParseError(f"Skill name exceeds {MAX_SKILL_NAME_LENGTH} characters.")
+    if len(description) > MAX_SKILL_DESCRIPTION_LENGTH:
+        raise SkillParseError(f"Skill description exceeds {MAX_SKILL_DESCRIPTION_LENGTH} characters.")
+    if len(content) > MAX_SKILL_CONTENT_LENGTH:
+        raise SkillParseError(f"Skill instructions exceed {MAX_SKILL_CONTENT_LENGTH} characters.")
+
+    return ParsedSkill(name=name, description=description, content=content)
+
+
+def format_skill_document(name: str, description: str, content: str) -> str:
+    """Serialize a skill back to canonical YAML-frontmatter markdown."""
+    frontmatter = yaml.safe_dump(
+        {"name": name.strip(), "description": description.strip()},
+        sort_keys=False,
+        allow_unicode=True,
+    ).strip()
+    return f"---\n{frontmatter}\n---\n\n{content.strip()}"
 
 
 def build_skill_selection_messages(
@@ -31,8 +112,8 @@ def build_skill_selection_messages(
     spoken_prompt: str,
     skills: Sequence[AmendSkill],
 ) -> List[Dict[str, str]]:
-    """Build the upfront skill-selection request containing only skill descriptions."""
-    catalog_lines = [f"[{idx}] {skill.description}" for idx, skill in enumerate(skills, start=1)]
+    """Build the upfront skill-selection request containing only skill names and descriptions."""
+    catalog_lines = [f"[{idx}] {skill.name}: {skill.description}" for idx, skill in enumerate(skills, start=1)]
     catalog = "\n".join(catalog_lines)
     user_content = (
         "--- AVAILABLE SKILLS ---\n"
@@ -91,5 +172,5 @@ def format_skills_for_amend_system(selected_skills: Sequence[AmendSkill]) -> str
     """Format full content of selected skills for injection into the Amend system prompt."""
     if not selected_skills:
         return ""
-    blocks = [f"[Skill {idx}]\n{skill.content.strip()}" for idx, skill in enumerate(selected_skills, start=1)]
+    blocks = [f"[Skill: {skill.name}]\n{skill.content.strip()}" for skill in selected_skills]
     return "### Active Skills\n\nFollow these skill instructions for this transformation:\n\n" + "\n\n".join(blocks)

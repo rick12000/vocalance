@@ -8,33 +8,100 @@ from vocalance.app.event_bus import EventBus
 from vocalance.app.events.core_events import SettingsChangedEvent
 from vocalance.app.services.dictation_flow.llm.amend_skills import (
     AmendSkill,
+    SkillParseError,
     build_skill_selection_messages,
+    format_skill_document,
     format_skills_for_amend_system,
     parse_selected_skill_indices,
+    parse_skill_document,
     resolve_selected_skills,
 )
 from vocalance.app.services.dictation_flow.llm.llm_service import LLMService
 from vocalance.app.services.dictation_flow.skill_service import DictationSkillService
-from vocalance.app.services.storage.storage_models import DictationSkillsData
+from vocalance.app.services.storage.storage_models import DictationSkill, DictationSkillsData
 from vocalance.app.ui.features.dictation.skill_controller import QtSkillController
+
+SAMPLE_SKILL_MD = (
+    "---\n"
+    "name: slack-update\n"
+    "description: Use when formatting as a Slack update.\n"
+    "---\n\n"
+    "Start with TL;DR and keep it short."
+)
+
+UPDATED_SKILL_MD = (
+    "---\n"
+    "name: formal-email\n"
+    "description: Use when writing formal emails.\n"
+    "---\n\n"
+    "Use a formal greeting and concise paragraphs."
+)
 
 
 def _make_skills() -> tuple[AmendSkill, ...]:
     return (
-        AmendSkill(id="s1", description="Use when formatting as a Slack update.", content="Start with TL;DR and keep it short."),
-        AmendSkill(id="s2", description="Use when translating to formal French.", content="Translate cleanly into formal French."),
+        AmendSkill(
+            id="s1",
+            name="slack-update",
+            description="Use when formatting as a Slack update.",
+            content="Start with TL;DR and keep it short.",
+        ),
+        AmendSkill(
+            id="s2",
+            name="formal-french",
+            description="Use when translating to formal French.",
+            content="Translate cleanly into formal French.",
+        ),
     )
 
 
-def test_build_skill_selection_messages_contains_only_descriptions():
+def test_parse_and_format_skill_document_round_trip():
+    parsed = parse_skill_document(SAMPLE_SKILL_MD)
+    assert parsed.name == "slack-update"
+    assert parsed.description == "Use when formatting as a Slack update."
+    assert parsed.content == "Start with TL;DR and keep it short."
+
+    serialized = format_skill_document(parsed.name, parsed.description, parsed.content)
+    reparsed = parse_skill_document(serialized)
+    assert reparsed == parsed
+
+
+@pytest.mark.parametrize(
+    "bad_doc",
+    [
+        "",
+        "no frontmatter here",
+        "---\nname: only-name\n---\n\nsome body",
+        "---\ndescription: only-desc\n---\n\nsome body",
+        "---\nname: missing-body\ndescription: valid desc\n---\n\n   ",
+        "---\n: [invalid yaml\n---\n\nbody",
+        "---\n- item\n---\n\nbody",
+    ],
+)
+def test_parse_skill_document_rejects_invalid_inputs(bad_doc: str):
+    with pytest.raises(SkillParseError):
+        parse_skill_document(bad_doc)
+
+
+def test_dictation_skill_backfills_name_for_legacy_records():
+    legacy = DictationSkill(
+        id="legacy-1",
+        description="Use when summarizing notes",
+        content="Summarize cleanly.",
+        created_at="2026-01-01T00:00:00",
+    )
+    assert legacy.name == "Use when summarizing notes"
+
+
+def test_build_skill_selection_messages_contains_only_names_and_descriptions():
     skills = _make_skills()
     messages = build_skill_selection_messages("some clipboard text", "turn this into slack", skills)
 
     assert len(messages) == 2
     assert messages[0]["role"] == "system"
     user_content = messages[1]["content"]
-    assert "[1] Use when formatting as a Slack update." in user_content
-    assert "[2] Use when translating to formal French." in user_content
+    assert "[1] slack-update: Use when formatting as a Slack update." in user_content
+    assert "[2] formal-french: Use when translating to formal French." in user_content
     assert "Start with TL;DR" not in user_content
     assert "Translate cleanly" not in user_content
     assert "some clipboard text" in user_content
@@ -65,6 +132,7 @@ def test_resolve_and_format_selected_skills():
     assert [s.id for s in selected] == ["s2"]
     formatted = format_skills_for_amend_system(selected)
     assert "### Active Skills" in formatted
+    assert "[Skill: formal-french]" in formatted
     assert "Translate cleanly into formal French." in formatted
     assert "Start with TL;DR" not in formatted
     assert format_skills_for_amend_system([]) == ""
@@ -93,21 +161,22 @@ async def test_skill_service_crud_and_empty_default():
     assert service.get_skills() == []
     assert service.get_amend_skills() == ()
 
-    assert await service.add_skill("   ", "content") is False
-    assert await service.add_skill("desc", "   ") is False
+    assert await service.add_skill("invalid skill text") is False
+    assert await service.add_skill(SAMPLE_SKILL_MD) is True
 
-    assert await service.add_skill("When writing emails", "Keep tone polite.") is True
     saved = service.get_skills()
     assert len(saved) == 1
     skill_id = saved[0]["id"]
-    assert saved[0]["description"] == "When writing emails"
-    assert saved[0]["content"] == "Keep tone polite."
+    assert saved[0]["name"] == "slack-update"
+    assert saved[0]["description"] == "Use when formatting as a Slack update."
+    assert saved[0]["content"] == "Start with TL;DR and keep it short."
 
-    assert await service.update_skill(skill_id, "When writing formal emails", "Use formal greeting.") is True
+    assert await service.update_skill(skill_id, UPDATED_SKILL_MD) is True
     updated = service.get_amend_skills()
     assert len(updated) == 1
-    assert updated[0].description == "When writing formal emails"
-    assert updated[0].content == "Use formal greeting."
+    assert updated[0].name == "formal-email"
+    assert updated[0].description == "Use when writing formal emails."
+    assert updated[0].content == "Use a formal greeting and concise paragraphs."
 
     assert await service.delete_skill(skill_id) is True
     assert service.get_skills() == []
@@ -149,11 +218,9 @@ async def test_amend_with_skills_selects_and_ingests_independently_per_request(t
     assert first == "slack output"
     assert second == "plain output"
     assert len(calls) == 4
-    # First request: selection only sees descriptions; amend injects only skill 1 content
     assert "Start with TL;DR" not in calls[0][1]["content"]
     assert "Start with TL;DR" in calls[1][0]["content"]
     assert "Translate cleanly" not in calls[1][0]["content"]
-    # Second request is independent: no skill content carried over
     assert "Start with TL;DR" not in calls[2][1]["content"]
     assert "### Active Skills" not in calls[3][0]["content"]
 

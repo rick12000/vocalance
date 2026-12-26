@@ -92,10 +92,12 @@ class ExpandableTextArea(QPlainTextEdit):
         self,
         placeholder: str = "",
         parent: Optional[QWidget] = None,
+        clear_placeholder_on_focus: bool = False,
     ) -> None:
         super().__init__(parent)
 
         self.placeholder_text = placeholder
+        self._clear_placeholder_on_focus = clear_placeholder_on_focus
         self._min_height_lines = 3
 
         self.setPlaceholderText(placeholder)
@@ -104,11 +106,12 @@ class ExpandableTextArea(QPlainTextEdit):
 
         self.setWordWrapMode(QTextOption.WrapMode.WordWrap)
 
+        self.document().setDocumentMargin(0)
+        self.setContentsMargins(0, 0, 0, 0)
         self._calculate_height_from_placeholder()
 
-        left_padding = theme.config.components.input_padding_horizontal * 2
-        vertical_padding = theme.config.components.input_padding_vertical
-        self.setContentsMargins(left_padding, vertical_padding, theme.config.components.input_padding_horizontal, vertical_padding)
+        h_padding = theme.config.components.input_padding_horizontal
+        v_padding = theme.config.components.input_padding_vertical
 
         palette = self.palette()
         palette.setColor(QPalette.ColorRole.Base, QColor(theme.config.shapes.darkest))
@@ -122,7 +125,7 @@ class ExpandableTextArea(QPlainTextEdit):
                 background-color: transparent;
                 border: 1px solid {theme.config.shapes.light};
                 border-radius: {theme.config.radius.small}px;
-                padding: 0px;
+                padding: {v_padding}px {h_padding}px;
             }}
             ExpandableTextArea:focus {{
                 border-color: {theme.config.blue.blue_2};
@@ -142,24 +145,43 @@ class ExpandableTextArea(QPlainTextEdit):
             }}
         """)
 
+        self.textChanged.connect(self.viewport().update)
+
     def _calculate_height_from_placeholder(self) -> None:
         """Calculate and set minimum height based on placeholder text."""
         fm = self.fontMetrics()
         line_height = fm.lineSpacing()
 
-        lines = max(self.placeholder_text.count("\n") + 1, self._min_height_lines)
+        placeholder_lines = self.placeholder_text.splitlines() or [""]
+        lines = max(len(placeholder_lines), self._min_height_lines)
 
         padding = theme.config.components.input_padding_horizontal * 2
         margins = self.contentsMargins()
         available_width = self.width() - padding - margins.left() - margins.right()
 
         if available_width > 0:
-            placeholder_width = fm.horizontalAdvance(self.placeholder_text)
-            if placeholder_width > available_width:
-                lines = max(lines, (placeholder_width // available_width) + 1)
+            wrapped_lines = 0
+            for line in placeholder_lines:
+                line_width = fm.horizontalAdvance(line)
+                wrapped_lines += max(1, (line_width // available_width) + 1)
+            lines = max(lines, wrapped_lines)
 
         min_height = (line_height * lines) + (theme.config.components.input_padding_vertical * 2)
         self.setMinimumHeight(min_height)
+
+    def focusInEvent(self, event) -> None:
+        """Hide multi-line placeholder immediately on focus when opted in."""
+        if self._clear_placeholder_on_focus and not self.toPlainText():
+            self.setPlaceholderText("")
+            self.viewport().update()
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event) -> None:
+        """Restore placeholder when leaving an empty field."""
+        if self._clear_placeholder_on_focus and not self.toPlainText():
+            self.setPlaceholderText(self.placeholder_text)
+            self.viewport().update()
+        super().focusOutEvent(event)
 
     def resizeEvent(self, resize_event: QResizeEvent) -> None:
         """Recalculate height on resize."""

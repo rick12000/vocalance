@@ -9,8 +9,10 @@ from vocalance.app.event_bus import EventBus
 from vocalance.app.events.core_events import SettingsChangedEvent
 from vocalance.app.events.dictation_events import (
     DictationSkillListUpdatedEvent,
+    DictationSkillSaveFailedEvent,
     DictationSkillUiOperationEvent,
 )
+from vocalance.app.services.dictation_flow.llm.amend_skills import SkillParseError, parse_skill_document
 from vocalance.app.ui.controls.qt_base_controller import QtBaseController
 
 
@@ -30,16 +32,16 @@ class QtSkillController(QtBaseController):
         self._on_open_settings = on_open_settings
         self.skills: List[Dict[str, Any]] = []
         self.subscribe(DictationSkillListUpdatedEvent, self.on_skills_updated)
+        self.subscribe(DictationSkillSaveFailedEvent, self.on_save_failed)
         self.subscribe(SettingsChangedEvent, self.on_settings_changed)
 
-    def skill_ui(self, op: str, skill_id: str = "", description: str = "", content: str = "") -> None:
+    def skill_ui(self, op: str, skill_id: str = "", raw_text: str = "") -> None:
         asyncio.create_task(
             self.event_bus.publish(
                 DictationSkillUiOperationEvent(
                     op=op,
                     skill_id=skill_id,
-                    description=description,
-                    content=content,
+                    raw_text=raw_text,
                 )
             )
         )
@@ -47,6 +49,10 @@ class QtSkillController(QtBaseController):
     def on_skills_updated(self, event: DictationSkillListUpdatedEvent) -> None:
         self.skills = list(event.skills)
         self.skills_loaded.emit(self.skills)
+
+    def on_save_failed(self, event: DictationSkillSaveFailedEvent) -> None:
+        self.emit_status(event.message, True)
+        self.operation_error.emit(event.message)
 
     def on_settings_changed(self, event: SettingsChangedEvent) -> None:
         if "llm.provider" in event.updated_settings:
@@ -65,32 +71,26 @@ class QtSkillController(QtBaseController):
     def refresh_skills(self) -> None:
         self.skill_ui("refresh_list")
 
-    def add_skill(self, description: str, content: str) -> bool:
-        desc = description.strip()
-        body = content.strip()
-        if not desc:
-            self.emit_status("Please enter a skill description.", True)
-            self.operation_error.emit("Please enter a skill description.")
+    def _validate(self, raw_text: str) -> bool:
+        try:
+            parse_skill_document(raw_text)
+        except SkillParseError as exc:
+            msg = str(exc)
+            self.emit_status(msg, True)
+            self.operation_error.emit(msg)
             return False
-        if not body:
-            self.emit_status("Please enter skill instructions.", True)
-            self.operation_error.emit("Please enter skill instructions.")
-            return False
-        self.skill_ui("add", description=desc, content=body)
         return True
 
-    def update_skill(self, skill_id: str, description: str, content: str) -> bool:
-        desc = description.strip()
-        body = content.strip()
-        if not desc:
-            self.emit_status("Please enter a skill description.", True)
-            self.operation_error.emit("Please enter a skill description.")
+    def add_skill(self, raw_text: str) -> bool:
+        if not self._validate(raw_text):
             return False
-        if not body:
-            self.emit_status("Please enter skill instructions.", True)
-            self.operation_error.emit("Please enter skill instructions.")
+        self.skill_ui("add", raw_text=raw_text.strip())
+        return True
+
+    def update_skill(self, skill_id: str, raw_text: str) -> bool:
+        if not self._validate(raw_text):
             return False
-        self.skill_ui("update", skill_id=skill_id, description=desc, content=body)
+        self.skill_ui("update", skill_id=skill_id, raw_text=raw_text.strip())
         return True
 
     def delete_skill(self, skill_id: str) -> None:

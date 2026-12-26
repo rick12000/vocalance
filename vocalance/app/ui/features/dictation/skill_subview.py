@@ -5,6 +5,13 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QMessageBox, QStackedWidget, QVBoxLayout, QWidget
 
+from vocalance.app.services.dictation_flow.llm.amend_skills import (
+    SKILL_FORMAT_HINT,
+    SKILL_PLACEHOLDER_EXAMPLE,
+    SkillParseError,
+    format_skill_document,
+    parse_skill_document,
+)
 from vocalance.app.ui.components.buttons import DeleteButton, PrimaryButton
 from vocalance.app.ui.components.dialogs import BaseDialog
 from vocalance.app.ui.components.inputs import ExpandableTextArea
@@ -21,19 +28,18 @@ from vocalance.app.ui.qt_theme import theme
 
 
 class SkillEditDialog(BaseDialog):
-    """Dialog for editing an existing Amend skill's description and instructions."""
+    """Dialog for editing an existing Amend skill in YAML-frontmatter markdown format."""
 
     def __init__(self, skill_data: Dict[str, Any], parent: Optional[QWidget] = None) -> None:
         super().__init__(
             parent=parent,
-            title="Edit Skill",
+            title=f"Edit Skill: {skill_data.get('name', 'Skill')}",
             min_width=560,
-            min_height=380,
+            min_height=420,
         )
         self.skill_data = skill_data
         self.result_saved = False
-        self.new_description: Optional[str] = None
-        self.new_content: Optional[str] = None
+        self.new_raw_text: Optional[str] = None
         self.setup_dialog_ui()
 
     def setup_dialog_ui(self) -> None:
@@ -42,23 +48,36 @@ class SkillEditDialog(BaseDialog):
         self.setPalette(palette)
         self.setAutoFillBackground(True)
 
-        desc_frame = Box()
-        desc_frame.add(SmallLabel("Description (when to use):", color=theme.config.text.medium))
-        self.description_entry = ExpandableTextArea(placeholder="e.g. Use when asked to format text as a Slack update.")
-        self.description_entry.setText(str(self.skill_data.get("description", "")))
-        self.description_entry._min_height_lines = 3
-        self.description_entry._calculate_height_from_placeholder()
-        desc_frame.add(self.description_entry)
-        self._main_layout.addWidget(desc_frame)
+        editor_frame = Box()
+        editor_frame._layout.setSpacing(theme.config.spacing.medium)
 
-        content_frame = Box()
-        content_frame.add(SmallLabel("Instructions (content):", color=theme.config.text.medium))
-        self.content_entry = ExpandableTextArea(placeholder="Instructions the model should follow when this skill is active.")
-        self.content_entry.setText(str(self.skill_data.get("content", "")))
-        self.content_entry._min_height_lines = 8
-        self.content_entry._calculate_height_from_placeholder()
-        content_frame.add(self.content_entry, stretch=1)
-        self._main_layout.addWidget(content_frame, stretch=1)
+        header = QVBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(theme.config.spacing.tiny)
+        header.addWidget(BodyLabel("Skill:"))
+        hint = SmallLabel(
+            "YAML frontmatter (name + description), then instructions.",
+            color=theme.config.text.medium,
+        )
+        hint.setWordWrap(True)
+        header.addWidget(hint)
+        editor_frame._layout.addLayout(header)
+
+        self.skill_entry = ExpandableTextArea(
+            placeholder=SKILL_PLACEHOLDER_EXAMPLE,
+            clear_placeholder_on_focus=True,
+        )
+        self.skill_entry.setText(
+            format_skill_document(
+                str(self.skill_data.get("name", "")),
+                str(self.skill_data.get("description", "")),
+                str(self.skill_data.get("content", "")),
+            )
+        )
+        self.skill_entry._min_height_lines = 6
+        self.skill_entry._calculate_height_from_placeholder()
+        editor_frame.add(self.skill_entry, stretch=1)
+        self._main_layout.addWidget(editor_frame, stretch=1)
 
         button_layout = QHBoxLayout()
         button_layout.setSpacing(theme.config.spacing.medium)
@@ -72,22 +91,18 @@ class SkillEditDialog(BaseDialog):
         button_layout.addWidget(cancel_btn)
 
         self._main_layout.addLayout(button_layout)
-        self.description_entry.setFocus()
+        self.skill_entry.setFocus()
 
     def on_save(self) -> None:
-        description = self.description_entry.text().strip()
-        content = self.content_entry.text().strip()
-
-        if not description:
-            QMessageBox.warning(self, "Validation Error", "Please enter a description for the skill.")
-            return
-        if not content:
-            QMessageBox.warning(self, "Validation Error", "Please enter instructions for the skill.")
+        raw_text = self.skill_entry.text().strip()
+        try:
+            parse_skill_document(raw_text)
+        except SkillParseError as exc:
+            QMessageBox.warning(self, "Validation Error", str(exc))
             return
 
         self.result_saved = True
-        self.new_description = description
-        self.new_content = content
+        self.new_raw_text = raw_text
         self.accept()
 
 
@@ -175,22 +190,24 @@ class QtSkillsSubView(QWidget):
         return panel
 
     def setup_add_skill_form(self, content: Any) -> None:
-        content.add(BodyLabel("Description (when to use):"))
-        self.description_entry = ExpandableTextArea(placeholder="e.g. Use when asked to turn notes into a concise Slack update.")
-        self.description_entry._min_height_lines = 3
-        self.description_entry._calculate_height_from_placeholder()
-        content.add(self.description_entry)
+        content._layout.setSpacing(theme.config.spacing.medium)
 
-        content.add(BodyLabel("Instructions (content):"))
-        self.content_entry = ExpandableTextArea(
-            placeholder="e.g. Keep it under 5 bullet points, start with a one-line status, avoid jargon."
+        header = QVBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(theme.config.spacing.tiny)
+        header.addWidget(BodyLabel("Skill:"))
+        hint = SmallLabel(SKILL_FORMAT_HINT, color=theme.config.text.medium)
+        hint.setWordWrap(True)
+        header.addWidget(hint)
+        content._layout.addLayout(header)
+
+        self.skill_entry = ExpandableTextArea(
+            placeholder=SKILL_PLACEHOLDER_EXAMPLE,
+            clear_placeholder_on_focus=True,
         )
-        self.content_entry._min_height_lines = 6
-        self.content_entry._calculate_height_from_placeholder()
-        content.add(self.content_entry, stretch=1)
-
-        note = SmallLabel("Used in Amend mode only (not Smart Dictation).", color=theme.config.text.medium)
-        content.add(note)
+        self.skill_entry._min_height_lines = 6
+        self.skill_entry._calculate_height_from_placeholder()
+        content.add(self.skill_entry, stretch=1)
 
         self.add_skill_btn = PrimaryButton(text="Add Skill")
         self.add_skill_btn.clicked.connect(self.on_add_skill_clicked)
@@ -249,22 +266,8 @@ class QtSkillsSubView(QWidget):
         )
         item_layout.setSpacing(theme.config.spacing.small)
 
-        text_col = QVBoxLayout()
-        text_col.setContentsMargins(0, 0, 0, 0)
-        text_col.setSpacing(2)
-
-        desc_label = SmallLabel(str(skill_data.get("description", "")), color=theme.config.text.light)
-        desc_label.setWordWrap(True)
-        text_col.addWidget(desc_label)
-
-        content_preview = " ".join(str(skill_data.get("content", "")).split())
-        if len(content_preview) > 90:
-            content_preview = content_preview[:87] + "..."
-        preview_label = SmallLabel(content_preview, color=theme.config.text.medium)
-        preview_label.setWordWrap(True)
-        text_col.addWidget(preview_label)
-
-        item_layout.addLayout(text_col, 1)
+        name_label = SmallLabel(str(skill_data.get("name", "Unnamed")), color=theme.config.text.medium)
+        item_layout.addWidget(name_label, stretch=1)
 
         edit_btn = PrimaryButton(text="Edit")
         edit_btn.setFixedWidth(theme.config.components.button_action_width - 10)
@@ -277,34 +280,21 @@ class QtSkillsSubView(QWidget):
         self.skills_list_layout.insertWidget(self.skills_list_layout.count() - 1, item_widget)
 
     def on_add_skill_clicked(self) -> None:
-        description = self.description_entry.text().strip()
-        content = self.content_entry.text().strip()
-
-        if not description:
-            QMessageBox.warning(self, "Validation Error", "Please enter a description for the skill.")
-            return
-        if not content:
-            QMessageBox.warning(self, "Validation Error", "Please enter instructions for the skill.")
-            return
+        raw_text = self.skill_entry.text().strip()
         if not self.controller:
             self.show_error("Controller not initialized.")
             return
 
-        if self.controller.add_skill(description, content):
-            self.description_entry.clear()
-            self.content_entry.clear()
+        if self.controller.add_skill(raw_text):
+            self.skill_entry.clear()
 
     def on_edit_skill(self, skill_data: Dict[str, Any]) -> None:
         if not self.controller:
             self.show_error("Controller not initialized.")
             return
         dialog = SkillEditDialog(skill_data, self)
-        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.result_saved:
-            self.controller.update_skill(
-                skill_data["id"],
-                dialog.new_description or "",
-                dialog.new_content or "",
-            )
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.result_saved and dialog.new_raw_text:
+            self.controller.update_skill(skill_data["id"], dialog.new_raw_text)
 
     def on_delete_skill(self, skill_id: str) -> None:
         if self.controller and skill_id:

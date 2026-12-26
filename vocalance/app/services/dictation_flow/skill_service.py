@@ -10,24 +10,24 @@ from typing import Any, Dict, List
 from vocalance.app.event_bus import EventBus
 from vocalance.app.events.dictation_events import (
     DictationSkillListUpdatedEvent,
+    DictationSkillSaveFailedEvent,
     DictationSkillUiOperationEvent,
 )
 from vocalance.app.lifecycle.worker import schedule_on_loop
 from vocalance.app.services.base_service import Service
-from vocalance.app.services.dictation_flow.llm.amend_skills import AmendSkill
-from vocalance.app.services.storage.storage_models import (
-    MAX_SKILL_CONTENT_LENGTH,
-    MAX_SKILL_DESCRIPTION_LENGTH,
-    DictationSkill,
-    DictationSkillsData,
+from vocalance.app.services.dictation_flow.llm.amend_skills import (
+    AmendSkill,
+    SkillParseError,
+    parse_skill_document,
 )
+from vocalance.app.services.storage.storage_models import DictationSkill, DictationSkillsData
 from vocalance.app.services.storage.storage_service import StorageService
 
 logger = logging.getLogger(__name__)
 
 
 class DictationSkillService(Service):
-    """Persists user-defined Amend skills (no defaults shipped); thread-safe."""
+    """Persists user-defined Amend skills (YAML frontmatter + markdown body); thread-safe."""
 
     def __init__(
         self,
@@ -45,9 +45,9 @@ class DictationSkillService(Service):
     async def handle_skill_ui_operation(self, event: DictationSkillUiOperationEvent) -> None:
         op = event.op
         if op == "add":
-            await self.add_skill(event.description, event.content)
+            await self.add_skill(event.raw_text)
         elif op == "update":
-            await self.update_skill(event.skill_id, event.description, event.content)
+            await self.update_skill(event.skill_id, event.raw_text)
         elif op == "delete":
             await self.delete_skill(event.skill_id)
         elif op == "refresh_list":
@@ -87,7 +87,8 @@ class DictationSkillService(Service):
         """Return an immutable snapshot of saved skills for an Amend request."""
         with self.skill_lock:
             return tuple(
-                AmendSkill(id=skill.id, description=skill.description, content=skill.content) for skill in self.skills.values()
+                AmendSkill(id=skill.id, name=skill.name, description=skill.description, content=skill.content)
+                for skill in self.skills.values()
             )
 
     def publish_skills_updated(self) -> None:
@@ -96,30 +97,22 @@ class DictationSkillService(Service):
             return
         schedule_on_loop(self.event_loop, self.event_bus.publish(DictationSkillListUpdatedEvent(skills=skills_copy)))
 
-    @staticmethod
-    def _validate_fields(description: str, content: str) -> tuple[str, str] | None:
-        desc = description.strip()
-        body = content.strip()
-        if not desc or not body:
-            logger.warning("Cannot save skill with empty description or content")
-            return None
-        if len(desc) > MAX_SKILL_DESCRIPTION_LENGTH:
-            logger.warning("Skill description exceeds %d characters", MAX_SKILL_DESCRIPTION_LENGTH)
-            return None
-        if len(body) > MAX_SKILL_CONTENT_LENGTH:
-            logger.warning("Skill content exceeds %d characters", MAX_SKILL_CONTENT_LENGTH)
-            return None
-        return desc, body
+    def publish_save_failed(self, message: str) -> None:
+        if self.event_loop.is_closed():
+            return
+        schedule_on_loop(self.event_loop, self.event_bus.publish(DictationSkillSaveFailedEvent(message=message)))
 
-    async def add_skill(self, description: str, content: str) -> bool:
-        validated = self._validate_fields(description, content)
-        if validated is None:
+    async def add_skill(self, raw_text: str) -> bool:
+        try:
+            parsed = parse_skill_document(raw_text)
+        except SkillParseError as exc:
+            self.publish_save_failed(str(exc))
             return False
-        desc, body = validated
         skill = DictationSkill(
             id=str(uuid.uuid4()),
-            description=desc,
-            content=body,
+            name=parsed.name,
+            description=parsed.description,
+            content=parsed.content,
             created_at=datetime.now().isoformat(),
         )
         with self.skill_lock:
@@ -130,25 +123,35 @@ class DictationSkillService(Service):
         else:
             with self.skill_lock:
                 self.skills.pop(skill.id, None)
+            self.publish_save_failed("Could not save skill.")
         return success
 
-    async def update_skill(self, skill_id: str, description: str, content: str) -> bool:
-        validated = self._validate_fields(description, content)
-        if validated is None:
+    async def update_skill(self, skill_id: str, raw_text: str) -> bool:
+        try:
+            parsed = parse_skill_document(raw_text)
+        except SkillParseError as exc:
+            self.publish_save_failed(str(exc))
             return False
-        desc, body = validated
         with self.skill_lock:
             existing = self.skills.get(skill_id)
             if existing is None:
                 logger.warning("Cannot update unknown skill '%s'", skill_id)
+                self.publish_save_failed("Skill not found.")
                 return False
-            self.skills[skill_id] = existing.model_copy(update={"description": desc, "content": body})
+            self.skills[skill_id] = existing.model_copy(
+                update={
+                    "name": parsed.name,
+                    "description": parsed.description,
+                    "content": parsed.content,
+                }
+            )
         success = await self.save_skills()
         if success:
             self.publish_skills_updated()
         else:
             with self.skill_lock:
                 self.skills[skill_id] = existing
+            self.publish_save_failed("Could not save skill.")
         return success
 
     async def delete_skill(self, skill_id: str) -> bool:
