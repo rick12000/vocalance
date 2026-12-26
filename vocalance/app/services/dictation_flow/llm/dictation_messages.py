@@ -36,12 +36,7 @@ def build_dictation_chat_messages(
 def is_dictation_formatter_messages(messages: List[Dict[str, str]]) -> bool:
     if len(messages) < 2:
         return False
-    user = messages[1].get("content") or ""
-    if TRANSCRIPT_BEGIN in user:
-        return True
-    if "--- TEXT TO TRANSFORM" in user or "--- USER PROMPT" in user:
-        return False
-    return False
+    return TRANSCRIPT_BEGIN in (messages[1].get("content") or "")
 
 
 def is_amend_messages(messages: List[Dict[str, str]]) -> bool:

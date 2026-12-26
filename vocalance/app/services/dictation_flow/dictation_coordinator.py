@@ -371,9 +371,7 @@ class DictationLlmRuntime:
             await self.coordinator.llm_service.process_amend_streaming(
                 llm_session.clipboard_text,
                 llm_session.raw_text,
-                llm_session.agentic_prompt,
                 stream_session_id=sid,
-                prompt_steps=prompt_steps,
                 hotwords=hotwords,
             )
         else:
@@ -521,13 +519,8 @@ class DictationCoordinator(Service):
         self.current_state = new_state
 
     async def initialize(self) -> bool:
-        cfg = self.config
-
-        def load_parakeet() -> ParakeetEngine:
-            return ParakeetEngine(config=cfg)
-
         try:
-            self.asr_engine = await run_blocking(load_parakeet, name="parakeet-load")
+            self.asr_engine = await run_blocking(ParakeetEngine, config=self.config, name="parakeet-load")
         except Exception:
             logger.exception("Failed to load ParakeetEngine")
             return False
@@ -733,15 +726,14 @@ class DictationCoordinator(Service):
                     amend_clipboard_error = True
                 else:
                     self.set_state(DictationState.PROCESSING_LLM)
-                    default_prompt = (
-                        "Fix grammar and improve clarity."
-                        if session.mode == DictationMode.SMART
-                        else "Follow the spoken instructions when transforming the text."
-                    )
-                    if self.agentic_service is not None:
+                    if session.mode == DictationMode.AMEND:
+                        prompt_steps = []
+                        agentic_prompt = ""
+                    elif self.agentic_service is not None:
                         prompt_steps = self.agentic_service.get_prompt_steps_for_inference()
                         agentic_prompt = "\n\n".join(prompt_steps)
                     else:
+                        default_prompt = "Fix grammar and improve clarity."
                         prompt_steps = [default_prompt]
                         agentic_prompt = default_prompt
                     llm_session_id = str(uuid.uuid4())

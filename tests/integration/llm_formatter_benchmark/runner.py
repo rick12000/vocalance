@@ -123,7 +123,6 @@ async def run_benchmark(
                     result = await llm.process_amend_streaming(
                         case.clipboard,
                         case.spoken,
-                        prompt,
                         stream_session_id=None,
                     )
                     output = (result or "").strip()

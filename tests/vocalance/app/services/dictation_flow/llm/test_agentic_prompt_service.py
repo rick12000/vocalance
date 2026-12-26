@@ -384,15 +384,39 @@ async def test_ensure_default_prompt_syncs_text_from_code(mock_event_bus, app_co
     assert service.get_default_prompt().text == service.default_prompt_text
 
 
-@pytest.mark.parametrize("extra", ["", "Keep it terse"])
-def test_build_amend_messages_embeds_base_extra_and_inputs(llm_service, extra):
-    messages = llm_service.build_amend_messages(extra, "CLIP CONTENT", "SPOKEN PROMPT")
+def test_build_amend_messages_uses_only_dedicated_system_prompt(llm_service):
+    messages = llm_service.build_amend_messages("CLIP CONTENT", "SPOKEN PROMPT")
 
     assert len(messages) == 2
     system = messages[0]["content"]
-    assert system.startswith(AMEND_SYSTEM_BASE)
-    assert OUTPUT_SLOP_AND_FORMATTING_RULE in system
-    assert (extra in system) if extra else True
+    assert system == f"{AMEND_SYSTEM_BASE}\n\n{OUTPUT_SLOP_AND_FORMATTING_RULE}"
     user = messages[1]["content"]
     assert "CLIP CONTENT" in user
     assert "SPOKEN PROMPT" in user
+
+
+@pytest.mark.asyncio
+async def test_process_amend_streaming_uses_single_pass_amend_messages(llm_service):
+    captured = {}
+
+    async def fake_run_chat_completion(messages, fallback_text, agentic_prompt, stream_session_id):
+        captured["messages"] = messages
+        captured["fallback_text"] = fallback_text
+        captured["agentic_prompt"] = agentic_prompt
+        captured["stream_session_id"] = stream_session_id
+        return "AMENDED"
+
+    llm_service.run_chat_completion = fake_run_chat_completion
+
+    result = await llm_service.process_amend_streaming(
+        clipboard_text="CLIP CONTENT",
+        spoken_prompt="SPOKEN PROMPT",
+        stream_session_id="sid-1",
+    )
+
+    assert result == "AMENDED"
+    assert captured["fallback_text"] == "SPOKEN PROMPT"
+    assert captured["agentic_prompt"] == ""
+    assert captured["stream_session_id"] == "sid-1"
+    system = captured["messages"][0]["content"]
+    assert system == f"{AMEND_SYSTEM_BASE}\n\n{OUTPUT_SLOP_AND_FORMATTING_RULE}"

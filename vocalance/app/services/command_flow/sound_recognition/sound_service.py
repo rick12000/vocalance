@@ -137,7 +137,7 @@ class SoundService(Service):
         if not self.is_initialized:
             logger.error("Service not initialized")
             return False
-        if not sound_label or not isinstance(sound_label, str):
+        if not sound_label:
             logger.error("Invalid sound label")
             return False
 
@@ -298,7 +298,7 @@ class SoundService(Service):
         if not self.is_initialized:
             logger.error("Service not initialized")
             return False
-        if not sound_label or not isinstance(sound_label, str):
+        if not sound_label:
             logger.error("Invalid sound label")
             return False
 
@@ -314,10 +314,10 @@ class SoundService(Service):
         return True
 
     async def set_sound_mapping(self, sound_label: str, command: str) -> bool:
-        if not sound_label or not isinstance(sound_label, str):
+        if not sound_label:
             logger.error("Invalid sound label")
             return False
-        if not command or not isinstance(command, str):
+        if not command:
             logger.error("Invalid command")
             return False
         success = await self.recognizer.set_mapping(sound_label=sound_label, command=command)
@@ -328,7 +328,7 @@ class SoundService(Service):
         return success
 
     def get_sound_mapping(self, sound_label: str) -> Optional[str]:
-        if not sound_label or not isinstance(sound_label, str):
+        if not sound_label:
             return None
         return self.recognizer.get_mapping(sound_label=sound_label)
 

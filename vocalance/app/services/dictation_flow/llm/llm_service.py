@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import gc
 import logging
 import multiprocessing
@@ -80,19 +81,18 @@ class LLMService(Service):
         if event.updated_settings.keys() & LLM_SESSION_SETTING_PATHS:
             await self.dispose_loaded_model()
 
+    def _emit_download_progress(self, request_id: str, message: str) -> None:
+        if self.gui_event_loop is None or self.gui_event_loop.is_closed():
+            return
+        schedule_on_loop(
+            self.gui_event_loop,
+            self.event_bus.publish(LlmUiNotificationEvent(kind="download_progress", request_id=request_id, message=message)),
+        )
+
     def download_progress_callback(self, request_id: str) -> Optional[Callable[[str], None]]:
         if self.gui_event_loop is None or self.gui_event_loop.is_closed():
             return None
-
-        def cb(message: str) -> None:
-            async def pub() -> None:
-                await self.event_bus.publish(
-                    LlmUiNotificationEvent(kind="download_progress", request_id=request_id, message=message)
-                )
-
-            schedule_on_loop(self.gui_event_loop, pub())
-
-        return cb
+        return functools.partial(self._emit_download_progress, request_id)
 
     async def handle_llm_ui_request(self, event: LlmUiRequestEvent) -> None:
         op = event.op
@@ -508,24 +508,15 @@ class LLMService(Service):
         self,
         clipboard_text: str,
         spoken_prompt: str,
-        agentic_prompt: str,
-        stream_session_id: str,
-        prompt_steps: Optional[List[str]] = None,
+        stream_session_id: Optional[str] = None,
         hotwords: Optional[Sequence[str]] = None,
     ) -> Optional[str]:
-        steps = self.normalize_prompt_steps(agentic_prompt, prompt_steps)
-
-        def build_amend_step(step_index: int, step_prompt: str, current_text: str) -> List[Dict[str, str]]:
-            if step_index == 0:
-                return self.build_amend_messages(step_prompt, clipboard_text, spoken_prompt, hotwords=hotwords)
-            return self.build_messages(step_prompt, current_text, hotwords=hotwords)
-
-        return await self.run_sequential_completion(
-            steps=steps,
-            initial_text=clipboard_text,
+        """Run a single-pass amend transform using only the dedicated amend system prompt."""
+        messages = self.build_amend_messages(clipboard_text, spoken_prompt, hotwords=hotwords)
+        return await self.run_chat_completion(
+            messages=messages,
             fallback_text=spoken_prompt,
-            agentic_prompt=agentic_prompt,
-            message_builder=build_amend_step,
+            agentic_prompt="",
             stream_session_id=stream_session_id,
         )
 
@@ -539,15 +530,11 @@ class LLMService(Service):
 
     def build_amend_messages(
         self,
-        agentic_prompt: str,
         clipboard_text: str,
         spoken_prompt: str,
         hotwords: Optional[Sequence[str]] = None,
     ) -> List[Dict[str, str]]:
-        extra = (agentic_prompt or "").strip()
         system_parts = [AMEND_SYSTEM_BASE, OUTPUT_SLOP_AND_FORMATTING_RULE]
-        if extra:
-            system_parts.append(extra)
         dictionary_suffix = format_hotwords_prompt_suffix(hotwords or ())
         if dictionary_suffix:
             system_parts.append(dictionary_suffix.strip())
@@ -655,6 +642,5 @@ class LLMService(Service):
         if self.active_download_tasks:
             await asyncio.gather(*self.active_download_tasks, return_exceptions=True)
         await self.dispose_loaded_model()
-        if hasattr(self, "model_downloader") and self.model_downloader:
-            self.model_downloader.shutdown()
+        self.model_downloader.shutdown()
         await super().shutdown()

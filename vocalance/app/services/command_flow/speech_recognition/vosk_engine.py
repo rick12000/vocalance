@@ -157,10 +157,10 @@ class VoskEngine:
     async def shutdown(self) -> None:
         """Release the Kaldi recognizer and model under lock, then collect."""
         async with self.recognizer_lock:
-            if getattr(self, "recognizer", None) is not None:
+            if self.recognizer is not None:
                 del self.recognizer
                 self.recognizer = None
-            if getattr(self, "model", None) is not None:
+            if self.model is not None:
                 del self.model
                 self.model = None
         gc.collect()

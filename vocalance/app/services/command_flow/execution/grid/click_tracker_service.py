@@ -83,23 +83,24 @@ def rects_with_click_counts(rect_definitions: List[RectDefinition], all_clicks: 
     return processed_rects
 
 
+def grid_rect_sort_key(rect: RectWithClickCount) -> Tuple[float, float, float, int]:
+    """Sort key ordering grid rects by descending click count, then position."""
+    clicks = rect.get("clicks", 0)
+    if not isinstance(clicks, (int, float)):
+        clicks = 0
+    data = rect.get("data") or {}
+    try:
+        x, y = float(data.get("x", 0)), float(data.get("y", 0))
+    except (TypeError, ValueError):
+        x, y = 0.0, 0.0
+    return (-float(clicks), y, x, 0)
+
+
 def prioritize_grid_rects(rect_details_with_clicks: List[RectWithClickCount]) -> List[RectWithClickCount]:
     """Sort rectangles by descending click count, then position and id for stability."""
     if not rect_details_with_clicks:
         return []
-
-    def sort_key(rect: RectWithClickCount) -> Tuple[float, float, float, int]:
-        clicks = rect.get("clicks", 0)
-        if not isinstance(clicks, (int, float)):
-            clicks = 0
-        data = rect.get("data") or {}
-        try:
-            x, y = float(data.get("x", 0)), float(data.get("y", 0))
-        except (TypeError, ValueError):
-            x, y = 0.0, 0.0
-        return (-float(clicks), y, x, 0)
-
-    return sorted(rect_details_with_clicks, key=sort_key)
+    return sorted(rect_details_with_clicks, key=grid_rect_sort_key)
 
 
 class ClickTrackerService(Service):

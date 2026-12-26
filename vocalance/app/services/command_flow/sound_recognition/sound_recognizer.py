@@ -566,10 +566,10 @@ class SoundRecognizer:
 
     async def train_sound(self, label: str, samples: List[Tuple[np.ndarray, int]]) -> bool:
         try:
-            if not label or not isinstance(label, str):
+            if not label:
                 raise ValueError("Sound label must be a non-empty string")
 
-            if not samples or not isinstance(samples, list):
+            if not samples:
                 raise ValueError("Samples must be a non-empty list")
 
             new_embeddings = []
@@ -672,9 +672,9 @@ class SoundRecognizer:
             logger.warning("Failed to add ESC-50 samples: %s", e)
 
     async def set_mapping(self, sound_label: str, command: str) -> bool:
-        if not sound_label or not isinstance(sound_label, str):
+        if not sound_label:
             raise ValueError("Sound label must be a non-empty string")
-        if not command or not isinstance(command, str):
+        if not command:
             raise ValueError("Command must be a non-empty string")
 
         with self._model_lock:
@@ -689,7 +689,7 @@ class SoundRecognizer:
         return success
 
     def get_mapping(self, sound_label: str) -> Optional[str]:
-        if not sound_label or not isinstance(sound_label, str):
+        if not sound_label:
             return None
 
         with self._model_lock:
@@ -735,7 +735,7 @@ class SoundRecognizer:
 
     async def delete_sound(self, sound_label: str) -> bool:
         try:
-            if not sound_label or not isinstance(sound_label, str):
+            if not sound_label:
                 raise ValueError("Sound label must be a non-empty string")
 
             with self._model_lock:

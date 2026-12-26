@@ -105,10 +105,24 @@ def test_parse_grid_commands_show_modes(parser_triggers, parser_action_map, text
     assert result.click_mode == mode
 
 
-def test_parse_grid_commands_selects_spoken_number(parser_triggers, parser_action_map):
-    result = parse_grid_commands("five", parser_triggers, parser_action_map)
+@pytest.mark.parametrize(
+    "text,expected_number",
+    [
+        ("five", 5),
+        ("won", 1),
+        ("to", 2),
+        ("too", 2),
+        ("free", 3),
+        ("for", 4),
+        ("fore", 4),
+        ("ate", 8),
+        ("to five", 25),
+    ],
+)
+def test_parse_grid_commands_selects_spoken_number(parser_triggers, parser_action_map, text, expected_number):
+    result = parse_grid_commands(text, parser_triggers, parser_action_map)
     assert isinstance(result, GridSelectCommand)
-    assert result.selected_number == 5
+    assert result.selected_number == expected_number
 
 
 def test_parse_automation_exact_match(parser_action_map):
@@ -118,11 +132,24 @@ def test_parse_automation_exact_match(parser_action_map):
     assert result.action_value == "ctrl+c"
 
 
-def test_parse_automation_parameterized_with_count(parser_action_map):
-    result = parse_automation_commands("scroll down three", parser_action_map)
+@pytest.mark.parametrize(
+    "text,expected_count",
+    [
+        ("scroll down three", 3),
+        ("scroll down won", 1),
+        ("scroll down to", 2),
+        ("scroll down too", 2),
+        ("scroll down free", 3),
+        ("scroll down for", 4),
+        ("scroll down fore", 4),
+        ("scroll down ate", 8),
+    ],
+)
+def test_parse_automation_parameterized_with_count(parser_action_map, text, expected_count):
+    result = parse_automation_commands(text, parser_action_map)
     assert isinstance(result, ParameterizedCommand)
     assert result.command_key == "scroll down"
-    assert result.count == 3
+    assert result.count == expected_count
 
 
 @pytest.mark.parametrize("text,expected", [("home", MarkExecuteCommand), ("two words", NoMatchResult)])

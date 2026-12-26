@@ -296,11 +296,15 @@ class LLMModelDownloader:
 
         async with self._download_lock:
             if cancel_event is not None:
-
-                def _run_stream() -> Optional[str]:
-                    return self._sync_stream_download_file(repo_id, filename, cancel_event, progress_message_cb, expected_sha256)
-
-                return await run_blocking(_run_stream, name=f"llm-stream-{filename}")
+                return await run_blocking(
+                    self._sync_stream_download_file,
+                    repo_id,
+                    filename,
+                    cancel_event,
+                    progress_message_cb,
+                    expected_sha256,
+                    name=f"llm-stream-{filename}",
+                )
 
             for attempt in range(1, max_retries + 1):
                 try:

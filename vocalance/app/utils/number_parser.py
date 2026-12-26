@@ -55,11 +55,9 @@ _SCALES_NON_HUNDRED: Dict[str, int] = {
 
 def is_number(text: str) -> bool:
     """True if ``text`` parses as a float (allows commas; e.g. ``1,234``)."""
-    if isinstance(text, str):
-        text = text.replace(",", "")
     try:
-        float(text)
-    except Exception:
+        float(text.replace(",", ""))
+    except ValueError:
         return False
     return True
 
@@ -69,9 +67,6 @@ def normalize_homophones(text: str, *, apply_homophones: bool = True) -> str:
 
     Default ``True`` matches command recognition. Use ``False`` for dictation-style text.
     """
-    if not isinstance(text, str):
-        return text
-
     words = text.lower().split()
     if not apply_homophones:
         return " ".join(words)
@@ -80,9 +75,6 @@ def normalize_homophones(text: str, *, apply_homophones: bool = True) -> str:
 
 def remove_number_conjunctions(text: str) -> str:
     """Drop *and* when it sits between number-related words (``four hundred and nine`` → ``four hundred nine``)."""
-    if not isinstance(text, str):
-        return text
-
     words = text.lower().split()
     all_number_words = NUMBER_WORDS.keys() | SCALE_WORDS
 
@@ -100,9 +92,6 @@ def remove_number_conjunctions(text: str) -> str:
 
 def detect_digit_sequence(text: str) -> Optional[str]:
     """If all tokens are spoken digits (no scales), return concatenated digits (``four zero nine`` → ``409``)."""
-    if not isinstance(text, str):
-        return None
-
     words = text.lower().split()
 
     if len(words) > 1 and all(word in SINGLE_DIGIT_WORDS for word in words) and not any(word in SCALE_WORDS for word in words):
@@ -114,10 +103,7 @@ def detect_digit_sequence(text: str) -> Optional[str]:
 
 def normalize_spoken_number_phrase(text: str, *, apply_homophones: bool = True) -> str:
     """Normalize whitespace and hyphens; optional homophones; remove number-only *and*."""
-    if not text or not isinstance(text, str):
-        return ""
-    s = text.replace("-", " ").strip()
-    s = " ".join(s.split())
+    s = " ".join(text.replace("-", " ").split())
     if not s:
         return ""
     s = normalize_homophones(s, apply_homophones=apply_homophones)

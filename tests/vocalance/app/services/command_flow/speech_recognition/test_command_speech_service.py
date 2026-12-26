@@ -241,19 +241,68 @@ async def test_grid_mode_uses_full_english_lm_and_rejects_out_of_range(
 
 
 def test_extract_min_word_confidence_rescales_grid_homophones_per_word():
-    # Grid homophone split ('for' vs 'four') clears threshold.
+    # Grid homophone split ('for' vs 'four') clears threshold in either direction.
     assert (
         extract_min_word_confidence(entries=[{"word": "for", "conf": 0.53}], text="for", homophone_words=GRID_HOMOPHONE_WORDS)
         == 1.0
     )
-    # Noise blip even on a homophone stays rejected (< 0.60).
+    assert extract_min_word_confidence(
+        entries=[{"word": "four", "conf": 0.40}], text="four", homophone_words=GRID_HOMOPHONE_WORDS
+    ) == pytest.approx(0.80)
+    # Noise blip even on a homophone stays rejected (< 0.50).
     assert extract_min_word_confidence(
         entries=[{"word": "for", "conf": 0.15}], text="for", homophone_words=GRID_HOMOPHONE_WORDS
     ) == pytest.approx(0.30)
     # Mixed utterance still fails on the low-confidence non-homophone word.
     mixed = [{"word": "for", "conf": 0.53}, {"word": "nine", "conf": 0.35}]
     assert extract_min_word_confidence(entries=mixed, text="for nine", homophone_words=GRID_HOMOPHONE_WORDS) == pytest.approx(0.35)
-    # Outside grid mode, no homophone rescaling occurs.
+    # When homophone_words is None, no rescaling occurs.
     assert extract_min_word_confidence(entries=[{"word": "for", "conf": 0.53}], text="for", homophone_words=None) == pytest.approx(
         0.53
     )
+
+
+@pytest.mark.asyncio
+async def test_normal_mode_passes_numeric_homophones_for_confidence_rescaling(
+    command_speech_service, command_audio_bytes, event_collector
+):
+    captured_kwargs = {}
+
+    def fake_recognize(*, audio_bytes, homophone_words=None):
+        captured_kwargs["homophone_words"] = homophone_words
+        return "scroll down for", 0.70
+
+    command_speech_service.vosk_engine.recognize_open_with_confidence_sync = Mock(side_effect=fake_recognize)
+    recognized = event_collector(CommandTextRecognizedEvent)
+
+    await command_speech_service.event_bus.publish(
+        CommandAudioSegmentReadyEvent(audio_bytes=command_audio_bytes, sample_rate=16000, utterance_id=77)
+    )
+    await asyncio.sleep(0.1)
+
+    assert [event.text for event in recognized] == ["scroll down for"]
+    assert captured_kwargs["homophone_words"] == GRID_HOMOPHONE_WORDS
+    assert {"to", "too", "two", "for", "fore", "four", "ate", "eight", "won", "one", "free", "three"}.issubset(
+        captured_kwargs["homophone_words"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_paused_mode_disables_numeric_homophone_rescaling(command_speech_service, command_audio_bytes):
+    captured_kwargs = {}
+
+    def fake_recognize(*, audio_bytes, homophone_words=None):
+        captured_kwargs["homophone_words"] = homophone_words
+        return "copy", 0.90
+
+    command_speech_service.vosk_engine.recognize_open_with_confidence_sync = Mock(side_effect=fake_recognize)
+
+    await command_speech_service.event_bus.publish(SystemControlCommandParsedEvent(command=PauseCommand()))
+    await asyncio.sleep(0.05)
+    await command_speech_service.event_bus.publish(
+        CommandAudioSegmentReadyEvent(audio_bytes=command_audio_bytes, sample_rate=16000, utterance_id=78)
+    )
+    await asyncio.sleep(0.1)
+
+    assert captured_kwargs["homophone_words"] is None
+    await command_speech_service.event_bus.publish(SystemControlCommandParsedEvent(command=ResumeCommand()))

@@ -131,49 +131,45 @@ class DictationAliasService(Service):
                 self.aliases[key] = old_value
         return success
 
+    def _snapshot_aliases_and_pattern(self) -> tuple[dict[str, str], re.Pattern[str]] | None:
+        with self.alias_lock:
+            if not self.aliases:
+                return None
+            aliases_copy = dict(self.aliases)
+        escaped_keys = [re.escape(k) for k in sorted(aliases_copy.keys(), key=len, reverse=True)]
+        if not escaped_keys:
+            return None
+        pattern = re.compile(rf"\b{ALIAS_FLAG_WORD}\s+({'|'.join(escaped_keys)})\b", flags=re.IGNORECASE)
+        return aliases_copy, pattern
+
     def extract_aliases(self, text: str) -> tuple[str, dict[str, str]]:
         if not text:
             return text, {}
-        with self.alias_lock:
-            if not self.aliases:
-                return text, {}
-            aliases_copy = dict(self.aliases)
-        sorted_keys = sorted(aliases_copy.keys(), key=len, reverse=True)
-        escaped_keys = [re.escape(k) for k in sorted_keys]
-        if not escaped_keys:
+        snapshot = self._snapshot_aliases_and_pattern()
+        if snapshot is None:
             return text, {}
-        pattern = rf"\b{ALIAS_FLAG_WORD}\s+({'|'.join(escaped_keys)})\b"
+        aliases_copy, pattern = snapshot
         alias_map: dict[str, str] = {}
-        counter = [0]
-
-        def replace_match(match: re.Match[str]) -> str:
+        rebuilt_parts: list[str] = []
+        cursor = 0
+        for index, match in enumerate(pattern.finditer(text)):
             matched_key = match.group(1).lower()
-            substitution = aliases_copy.get(matched_key, match.group(0))
-            placeholder = f"vocalancealias{counter[0]}"
-            alias_map[placeholder] = substitution
-            counter[0] += 1
-            return placeholder
-
-        return re.sub(pattern, replace_match, text, flags=re.IGNORECASE), alias_map
+            placeholder = f"vocalancealias{index}"
+            alias_map[placeholder] = aliases_copy.get(matched_key, match.group(0))
+            rebuilt_parts.append(text[cursor : match.start()])
+            rebuilt_parts.append(placeholder)
+            cursor = match.end()
+        rebuilt_parts.append(text[cursor:])
+        return "".join(rebuilt_parts), alias_map
 
     def apply_substitutions(self, text: str) -> str:
         if not text:
             return text
-        with self.alias_lock:
-            if not self.aliases:
-                return text
-            aliases_copy = dict(self.aliases)
-        sorted_keys = sorted(aliases_copy.keys(), key=len, reverse=True)
-        escaped_keys = [re.escape(k) for k in sorted_keys]
-        if not escaped_keys:
+        snapshot = self._snapshot_aliases_and_pattern()
+        if snapshot is None:
             return text
-        pattern = rf"\b{ALIAS_FLAG_WORD}\s+({'|'.join(escaped_keys)})\b"
-
-        def replace_match(match: re.Match[str]) -> str:
-            matched_key = match.group(1).lower()
-            return aliases_copy.get(matched_key, match.group(0))
-
-        return re.sub(pattern, replace_match, text, flags=re.IGNORECASE)
+        aliases_copy, pattern = snapshot
+        return pattern.sub(lambda m: aliases_copy.get(m.group(1).lower(), m.group(0)), text)
 
     async def shutdown(self) -> None:
         await self.save_aliases()

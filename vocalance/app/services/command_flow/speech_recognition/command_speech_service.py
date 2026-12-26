@@ -51,7 +51,8 @@ HIGHWAY_AGREEMENT_MIN_CONFIDENCE = 0.45
 MS_PER_SECOND = 1000.0
 DEFAULT_SEGMENT_TIMESTAMP = 0.0
 GRID_CONTROL_PHRASES: frozenset[str] = frozenset({"escape", "click", "right click", "pause", "resume", "go", "hover", "move"})
-GRID_HOMOPHONE_WORDS: frozenset[str] = frozenset(HOMOPHONES.keys())
+NUMERIC_HOMOPHONE_WORDS: frozenset[str] = frozenset(HOMOPHONES.keys() | HOMOPHONES.values())
+GRID_HOMOPHONE_WORDS: frozenset[str] = NUMERIC_HOMOPHONE_WORDS
 
 StreamChunkItem = tuple[str, bytes, bool, Optional[int]]
 SegmentReadyItem = tuple[str, bytes, int, int, float, float]
@@ -150,16 +151,13 @@ class CommandSpeechService(Service):
     async def initialize(self) -> bool:
         """Load Vosk on a daemon worker thread, compile grammars, and start the worker."""
         self.loop = asyncio.get_running_loop()
-        cfg = self.config
-
-        def load_vosk() -> VoskEngine:
-            return VoskEngine(
-                model_path=cfg.asset_paths.get_vosk_model_path(),
-                sample_rate=cfg.stt.sample_rate,
-                config=cfg,
-            )
-
-        self.vosk_engine = await run_blocking(load_vosk, name="vosk-load")
+        self.vosk_engine = await run_blocking(
+            VoskEngine,
+            model_path=self.config.asset_paths.get_vosk_model_path(),
+            sample_rate=self.config.stt.sample_rate,
+            config=self.config,
+            name="vosk-load",
+        )
         await self.rebuild_spotter()
         self.start_worker()
         logger.info("CommandSpeechService (propose-and-verify Vosk) initialized")
@@ -556,7 +554,10 @@ class CommandSpeechService(Service):
             )
             return
 
-        raw_text, min_conf = engine.recognize_open_with_confidence_sync(audio_bytes=audio_bytes)
+        raw_text, min_conf = engine.recognize_open_with_confidence_sync(
+            audio_bytes=audio_bytes,
+            homophone_words=None if paused else NUMERIC_HOMOPHONE_WORDS,
+        )
         text = collapse_duplicate_word(clean_vosk_text(raw_text))
 
         elapsed_ms = (time.perf_counter() - start_time) * MS_PER_SECOND

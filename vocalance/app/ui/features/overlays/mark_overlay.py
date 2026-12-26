@@ -175,7 +175,6 @@ class QtMarkView(QWidget):
             self.update()
 
     def paintEvent(self, paint_event: QPaintEvent) -> None:
-        del paint_event
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 

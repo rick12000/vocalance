@@ -23,12 +23,7 @@ def modifier_display_label(modifier_id: DictationModifierId) -> str:
 
 
 def title_each_word(text: str) -> str:
-    def cap_word(w: str) -> str:
-        if not w:
-            return w
-        return w[0].upper() + w[1:].lower() if len(w) > 1 else w.upper()
-
-    return " ".join(cap_word(p) for p in text.split())
+    return " ".join(p[0].upper() + p[1:].lower() for p in text.split())
 
 
 def words_for_camel_snake(text: str) -> list[str]:
@@ -127,25 +122,26 @@ CONTRACTIONS: set[str] = {
 }
 
 
+def _protect_contraction(match: re.Match[str]) -> str:
+    word = match.group(0)
+    return word.replace("'", "___apostrophe___") if word.lower() in CONTRACTIONS else word
+
+
+def strip_punctuation_preserving_contractions(text: str) -> str:
+    """Strip punctuation while keeping apostrophes inside known English contractions."""
+    protected = re.sub(r"\b[a-zA-Z]+'[a-zA-Z]+\b", _protect_contraction, text)
+    stripped = re.sub(r"[^\w\s]", "", protected, flags=re.UNICODE)
+    return stripped.replace("___apostrophe___", "'")
+
+
 def apply_strip_modifier(text: str, retain_grammatical_correctness: bool = False) -> str:
     if not text:
         return text
-
-    if retain_grammatical_correctness:
-        protected = text
-
-        def protect_contraction(m: re.Match) -> str:
-            word = m.group(0)
-            if word.lower() in CONTRACTIONS:
-                return word.replace("'", "___apostrophe___")
-            return word
-
-        protected = re.sub(r"\b[a-zA-Z]+'[a-zA-Z]+\b", protect_contraction, protected)
-        s = re.sub(r"[^\w\s]", "", protected, flags=re.UNICODE)
-        s = s.replace("___apostrophe___", "'")
-    else:
-        s = re.sub(r"[^\w\s]", "", text, flags=re.UNICODE)
-
+    s = (
+        strip_punctuation_preserving_contractions(text)
+        if retain_grammatical_correctness
+        else re.sub(r"[^\w\s]", "", text, flags=re.UNICODE)
+    )
     return re.sub(r"\s+", " ", s).strip()
 
 
@@ -243,19 +239,7 @@ def apply_spelling_modifier(text: str, accumulated_text: str = "") -> str:
         return text
 
     raw = re.sub(r"\s+", " ", text.strip())
-
-    # Protect contractions
-    protected = raw
-
-    def protect_contraction(m: re.Match) -> str:
-        word = m.group(0)
-        if word.lower() in CONTRACTIONS:
-            return word.replace("'", "___apostrophe___")
-        return word
-
-    protected = re.sub(r"\b[a-zA-Z]+'[a-zA-Z]+\b", protect_contraction, protected)
-    scrubbed = re.sub(r"[^\w\s]", "", protected.lower(), flags=re.UNICODE)
-    scrubbed = scrubbed.replace("___apostrophe___", "'")
+    scrubbed = strip_punctuation_preserving_contractions(raw.lower())
 
     words = scrubbed.split()
     if not words:
