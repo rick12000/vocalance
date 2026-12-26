@@ -138,11 +138,11 @@ class SoundMappingsData(StorageData):
 
     @field_validator("mappings")
     @classmethod
-    def validate_mapping_lengths(cls, v: Dict[str, str]) -> Dict[str, str]:
-        for key, phrase in v.items():
+    def validate_mapping_lengths(cls, value: Dict[str, str]) -> Dict[str, str]:
+        for key, phrase in value.items():
             if len(phrase) > MAX_SOUND_MAPPING_PHRASE_LENGTH:
                 raise ValueError(f"Sound mapping phrase for '{key}' exceeds {MAX_SOUND_MAPPING_PHRASE_LENGTH} characters")
-        return v
+        return value
 
 
 class DictationHotwordData(StorageData):
@@ -170,12 +170,12 @@ class DictationAliasData(StorageData):
 
     @field_validator("aliases")
     @classmethod
-    def validate_aliases(cls, v: Dict[str, str]) -> Dict[str, str]:
-        for key, value in v.items():
+    def validate_aliases(cls, value: Dict[str, str]) -> Dict[str, str]:
+        for key, text in value.items():
             if len(key) > MAX_ALIAS_KEY_LENGTH:
                 raise ValueError(f"Alias key '{key[:40]}...' exceeds {MAX_ALIAS_KEY_LENGTH} characters")
-            if len(value) > MAX_ALIAS_VALUE_LENGTH:
+            if len(text) > MAX_ALIAS_VALUE_LENGTH:
                 raise ValueError(f"Alias value for '{key}' exceeds {MAX_ALIAS_VALUE_LENGTH} characters")
-            if not is_valid_alias_text(key) or not is_valid_alias_text(value):
+            if not is_valid_alias_text(key) or not is_valid_alias_text(text):
                 raise ValueError(f"Alias '{key}' contains characters that are not permitted")
-        return v
+        return value

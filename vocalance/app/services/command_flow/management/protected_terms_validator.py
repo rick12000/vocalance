@@ -25,12 +25,12 @@ class ProtectedTermsValidator(Service):
         self.cached_terms: Optional[Set[str]] = None
         self.cache_expiry: float = 0.0
         self.cache_ttl: float = config.protected_terms_validator.cache_ttl_seconds
-        self._wired = False
+        self.wired = False
 
     def setup_invalidation_subscriptions(self, event_bus: EventBus) -> None:
         """Bind to ``event_bus`` and subscribe to mapping updates that invalidate the cache."""
         Service.__init__(self, event_bus)
-        self._wired = True
+        self.wired = True
         self.subscribe(CommandMappingsUpdatedEvent, self.handle_command_mappings_updated)
         self.subscribe(SoundToCommandMappingUpdatedEvent, self.handle_sound_mapping_updated)
 
@@ -115,6 +115,6 @@ class ProtectedTermsValidator(Service):
         self.cache_expiry = 0.0
 
     async def shutdown(self) -> None:
-        if self._wired:
+        if self.wired:
             await super().shutdown()
-            self._wired = False
+            self.wired = False

@@ -5,42 +5,34 @@ import numpy as np
 import pytest
 
 
-def _get_expected_text(filename: str) -> str:
+def get_expected_text(filename: str) -> str:
     """Extract expected text from filename."""
     name = filename.replace(".bytes", "").replace("_", " ")
     return name.lower().strip()
 
 
-def _load_audio_bytes(file_path: Path) -> bytes:
+def load_audio_bytes(file_path: Path) -> bytes:
     """Load audio bytes from file."""
-    with open(file_path, "rb") as f:
-        return f.read()
+    with open(file_path, "rb") as audio_file:
+        return audio_file.read()
 
 
-def _calculate_word_count(text: str) -> int:
+def calculate_word_count(text: str) -> int:
     """Calculate number of words in text."""
     return len(text.strip().split())
 
 
-def _calculate_word_accuracy(expected: str, recognized: str):
-    """
-    Calculate per-word accuracy.
-
-    Returns:
-        (accuracy, correct_words, total_words)
-    """
+def calculate_word_accuracy(expected: str, recognized: str) -> float:
+    """Calculate per-word recall accuracy in ``[0.0, 1.0]``."""
     expected_words = expected.lower().strip().split()
-    recognized_words = [w.lower().rstrip(".,!?;:") for w in recognized.strip().split()]
+    recognized_words = [word.lower().rstrip(".,!?;:") for word in recognized.strip().split()]
 
     total_words = len(expected_words)
-
     if total_words == 0:
-        return 0.0, 0, 0
+        return 0.0
 
     correct_words = sum(1 for exp_word in expected_words if exp_word in recognized_words)
-
-    accuracy = correct_words / total_words
-    return accuracy
+    return correct_words / total_words
 
 
 def test_vosk_recognition_accuracy_and_performance(vosk_engine, vosk_test_files, sample_rate):
@@ -48,10 +40,10 @@ def test_vosk_recognition_accuracy_and_performance(vosk_engine, vosk_test_files,
     multi_word_results = []
 
     for file_path in vosk_test_files:
-        expected_text = _get_expected_text(file_path.name)
-        word_count = _calculate_word_count(expected_text)
+        expected_text = get_expected_text(file_path.name)
+        word_count = calculate_word_count(expected_text)
 
-        audio_bytes = _load_audio_bytes(file_path)
+        audio_bytes = load_audio_bytes(file_path)
 
         start_time = time.time()
         recognized_text = vosk_engine.recognize_sync(audio_bytes, sample_rate)
@@ -75,45 +67,41 @@ def test_vosk_recognition_accuracy_and_performance(vosk_engine, vosk_test_files,
         else:
             multi_word_results.append(result)
 
-    # Calculate overall metrics
     all_results = single_word_results + multi_word_results
-    overall_accuracy = sum(r["accuracy"] for r in all_results) / len(all_results)
-    overall_avg_runtime = sum(r["runtime_ms"] for r in all_results) / len(all_results)
+    overall_accuracy = sum(item["accuracy"] for item in all_results) / len(all_results)
+    overall_avg_runtime = sum(item["runtime_ms"] for item in all_results) / len(all_results)
 
-    # Calculate single-word metrics
     if single_word_results:
-        single_word_accuracy = sum(r["accuracy"] for r in single_word_results) / len(single_word_results)
-        single_word_avg_runtime = sum(r["runtime_ms"] for r in single_word_results) / len(single_word_results)
+        single_word_accuracy = sum(item["accuracy"] for item in single_word_results) / len(single_word_results)
+        single_word_avg_runtime = sum(item["runtime_ms"] for item in single_word_results) / len(single_word_results)
     else:
         single_word_accuracy = None
         single_word_avg_runtime = None
 
-    # Calculate multi-word metrics
     if multi_word_results:
-        multi_word_accuracy = sum(r["accuracy"] for r in multi_word_results) / len(multi_word_results)
-        multi_word_avg_runtime = sum(r["runtime_ms"] for r in multi_word_results) / len(multi_word_results)
+        multi_word_accuracy = sum(item["accuracy"] for item in multi_word_results) / len(multi_word_results)
+        multi_word_avg_runtime = sum(item["runtime_ms"] for item in multi_word_results) / len(multi_word_results)
     else:
         multi_word_accuracy = None
         multi_word_avg_runtime = None
 
-    # Assertions - relaxed thresholds based on actual performance
     assert overall_accuracy == 1.0
-    assert overall_avg_runtime < 1000  # Relaxed from 500ms to 1000ms
+    assert overall_avg_runtime < 1000
 
     if single_word_results:
         assert single_word_accuracy == 1.0
-        assert single_word_avg_runtime < 1000  # Relaxed from 500ms to 1000ms
+        assert single_word_avg_runtime < 1000
 
     if multi_word_results:
         assert multi_word_accuracy == 1.0
-        assert multi_word_avg_runtime < 1000  # Relaxed from 500ms to 1000ms
+        assert multi_word_avg_runtime < 1000
 
 
 @pytest.mark.slow
 @pytest.mark.integration
 def test_parakeet_batch_dictation_accuracy(parakeet_engine, dictation_file, sample_rate):
     """Feed a short dictation file through ParakeetEngine and verify accuracy."""
-    audio_bytes = _load_audio_bytes(dictation_file)
+    audio_bytes = load_audio_bytes(dictation_file)
     expected_text = "this is a test of the dictation capabilities"
     audio_float = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) / 32768.0
 
@@ -121,7 +109,7 @@ def test_parakeet_batch_dictation_accuracy(parakeet_engine, dictation_file, samp
     full_text = parakeet_engine.transcribe_pcm(audio_float, sample_rate)
     runtime_s = time.time() - start_time
 
-    accuracy = _calculate_word_accuracy(expected_text, full_text.strip())
+    accuracy = calculate_word_accuracy(expected_text, full_text.strip())
 
     assert runtime_s < 60.0
     assert accuracy >= 0.85

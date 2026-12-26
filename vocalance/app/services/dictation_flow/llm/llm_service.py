@@ -37,7 +37,7 @@ from vocalance.app.services.storage.user_configurable_settings import LLM_SESSIO
 
 logger = logging.getLogger(__name__)
 
-_AMEND_SYSTEM_BASE = (
+AMEND_SYSTEM_BASE = (
     "You transform text according to instructions. The user message contains two labeled parts.\n"
     "- TEXT TO TRANSFORM (clipboard selection, source material)\n"
     "- USER PROMPT (spoken instructions)\n\n"
@@ -73,9 +73,9 @@ class LLMService(Service):
         self.active_download_request_id: Optional[str] = None
         self.active_download_tasks: Set[asyncio.Task[Any]] = set()
         self.subscribe(LlmUiRequestEvent, self.handle_llm_ui_request)
-        self.subscribe(SettingsChangedEvent, self._handle_settings_changed)
+        self.subscribe(SettingsChangedEvent, self.handle_settings_changed)
 
-    async def _handle_settings_changed(self, event: SettingsChangedEvent) -> None:
+    async def handle_settings_changed(self, event: SettingsChangedEvent) -> None:
         """Drop the in-memory model when any setting that invalidates the session changes."""
         if event.updated_settings.keys() & LLM_SESSION_SETTING_PATHS:
             await self.dispose_loaded_model()
@@ -106,7 +106,7 @@ class LLMService(Service):
             self.active_download_request_id = event.request_id
             progress_cb = self.download_progress_callback(event.request_id)
             task = asyncio.create_task(
-                self._run_download_workflow(event, cancel, progress_cb, unlink),
+                self.run_download_workflow(event, cancel, progress_cb, unlink),
                 name=f"llm-download-{event.request_id}",
             )
             self.active_download_tasks.add(task)
@@ -119,9 +119,9 @@ class LLMService(Service):
             if ev is not None:
                 ev.set()
         elif op == "test_local_endpoint":
-            schedule_on_loop(asyncio.get_running_loop(), self._run_endpoint_test(event.request_id))
+            schedule_on_loop(asyncio.get_running_loop(), self.run_endpoint_test(event.request_id))
 
-    async def _run_download_workflow(
+    async def run_download_workflow(
         self,
         event: LlmUiRequestEvent,
         cancel: threading.Event,
@@ -286,7 +286,7 @@ class LLMService(Service):
             self.model_downloader.revert_partial_bundle(fns, had_before)
             raise
 
-    async def _run_endpoint_test(self, request_id: str) -> None:
+    async def run_endpoint_test(self, request_id: str) -> None:
         task = asyncio.current_task()
         if task is not None:
             self.active_download_tasks.add(task)
@@ -321,7 +321,7 @@ class LLMService(Service):
         except Exception as exc:
             return False, f"Endpoint request failed: {exc}"
 
-    async def _complete_via_local_endpoint(
+    async def complete_via_local_endpoint(
         self,
         steps: List[str],
         initial_text: str,
@@ -360,7 +360,7 @@ class LLMService(Service):
         await self.emit_completed(final_result, agentic_prompt, steps)
         return final_result
 
-    async def _complete_via_shipped_model(
+    async def complete_via_shipped_model(
         self,
         steps: List[str],
         initial_text: str,
@@ -421,7 +421,7 @@ class LLMService(Service):
             await self.dispose_loaded_model()
 
     @staticmethod
-    def _normalize_prompt_steps(agentic_prompt: str, prompt_steps: Optional[List[str]] = None) -> List[str]:
+    def normalize_prompt_steps(agentic_prompt: str, prompt_steps: Optional[List[str]] = None) -> List[str]:
         if prompt_steps:
             cleaned = [step.strip() for step in prompt_steps if step and step.strip()]
             if cleaned:
@@ -436,7 +436,7 @@ class LLMService(Service):
         fallback_text: str,
         agentic_prompt: str,
         message_builder: Callable[[int, str, str], List[Dict[str, str]]],
-        _stream_session_id: Optional[str],
+        stream_session_id: Optional[str],
     ) -> Optional[str]:
         async with self.request_lock:
             if self.config.llm.provider == "local_endpoint":
@@ -446,15 +446,15 @@ class LLMService(Service):
                         fallback_text,
                     )
                     return fallback_text.strip()
-                return await self._complete_via_local_endpoint(steps, initial_text, fallback_text, agentic_prompt, message_builder)
-            return await self._complete_via_shipped_model(steps, initial_text, fallback_text, agentic_prompt, message_builder)
+                return await self.complete_via_local_endpoint(steps, initial_text, fallback_text, agentic_prompt, message_builder)
+            return await self.complete_via_shipped_model(steps, initial_text, fallback_text, agentic_prompt, message_builder)
 
     async def run_chat_completion(
         self,
         messages: List[Dict[str, str]],
         fallback_text: str,
         agentic_prompt: str,
-        _stream_session_id: Optional[str],
+        stream_session_id: Optional[str],
     ) -> Optional[str]:
         return await self.run_sequential_completion(
             steps=[agentic_prompt],
@@ -462,7 +462,7 @@ class LLMService(Service):
             fallback_text=fallback_text,
             agentic_prompt=agentic_prompt,
             message_builder=lambda _idx, _step, _text: messages,
-            _stream_session_id=_stream_session_id,
+            stream_session_id=stream_session_id,
         )
 
     async def process_dictation_streaming(
@@ -473,7 +473,7 @@ class LLMService(Service):
         prompt_steps: Optional[List[str]] = None,
         hotwords: Optional[Sequence[str]] = None,
     ) -> Optional[str]:
-        steps = self._normalize_prompt_steps(agentic_prompt, prompt_steps)
+        steps = self.normalize_prompt_steps(agentic_prompt, prompt_steps)
         return await self.run_sequential_completion(
             steps=steps,
             initial_text=raw_text,
@@ -482,7 +482,7 @@ class LLMService(Service):
             message_builder=lambda _idx, step_prompt, current_text: self.build_messages(
                 step_prompt, current_text, hotwords=hotwords
             ),
-            _stream_session_id=stream_session_id,
+            stream_session_id=stream_session_id,
         )
 
     async def process_dictation(
@@ -492,7 +492,7 @@ class LLMService(Service):
         prompt_steps: Optional[List[str]] = None,
         hotwords: Optional[Sequence[str]] = None,
     ) -> Optional[str]:
-        steps = self._normalize_prompt_steps(agentic_prompt, prompt_steps)
+        steps = self.normalize_prompt_steps(agentic_prompt, prompt_steps)
         return await self.run_sequential_completion(
             steps=steps,
             initial_text=raw_text,
@@ -501,7 +501,7 @@ class LLMService(Service):
             message_builder=lambda _idx, step_prompt, current_text: self.build_messages(
                 step_prompt, current_text, hotwords=hotwords
             ),
-            _stream_session_id=None,
+            stream_session_id=None,
         )
 
     async def process_amend_streaming(
@@ -513,7 +513,7 @@ class LLMService(Service):
         prompt_steps: Optional[List[str]] = None,
         hotwords: Optional[Sequence[str]] = None,
     ) -> Optional[str]:
-        steps = self._normalize_prompt_steps(agentic_prompt, prompt_steps)
+        steps = self.normalize_prompt_steps(agentic_prompt, prompt_steps)
 
         def build_amend_step(step_index: int, step_prompt: str, current_text: str) -> List[Dict[str, str]]:
             if step_index == 0:
@@ -526,7 +526,7 @@ class LLMService(Service):
             fallback_text=spoken_prompt,
             agentic_prompt=agentic_prompt,
             message_builder=build_amend_step,
-            _stream_session_id=stream_session_id,
+            stream_session_id=stream_session_id,
         )
 
     def build_messages(
@@ -545,7 +545,7 @@ class LLMService(Service):
         hotwords: Optional[Sequence[str]] = None,
     ) -> List[Dict[str, str]]:
         extra = (agentic_prompt or "").strip()
-        system_parts = [_AMEND_SYSTEM_BASE, OUTPUT_SLOP_AND_FORMATTING_RULE]
+        system_parts = [AMEND_SYSTEM_BASE, OUTPUT_SLOP_AND_FORMATTING_RULE]
         if extra:
             system_parts.append(extra)
         dictionary_suffix = format_hotwords_prompt_suffix(hotwords or ())

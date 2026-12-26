@@ -6,7 +6,7 @@ import re
 import threading
 import time
 import uuid
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from vocalance.app.config.app_config import GlobalAppConfig
 from vocalance.app.config.command_types import (
@@ -66,6 +66,9 @@ from vocalance.app.services.keyboard_input_service import KeyboardInputService
 from vocalance.app.services.storage.storage_service import StorageService
 from vocalance.app.utils.llm_dep_check import llm_deps_available
 
+if TYPE_CHECKING:
+    from vocalance.app.services.dictation_flow.llm.agentic_prompt_service import AgenticPromptService
+
 DICTATION_MODES: tuple[DictationMode, ...] = (
     DictationMode.TYPE,
     DictationMode.SMART,
@@ -95,6 +98,8 @@ VALID_DICTATION_STATE_TRANSITIONS: dict[DictationState, frozenset[DictationState
 
 logger = logging.getLogger(__name__)
 PAUSE_TOGGLE_COOLDOWN_SEC = 0.6
+DEFAULT_SPEECH_MULTIPLIER = 4.0
+DEFAULT_SILENCE_MULTIPLIER = 2.0
 
 
 def substitute_alias_placeholders(text: str, alias_map: dict[str, str]) -> str:
@@ -132,51 +137,51 @@ class TypeSilenceTracker:
     def __init__(
         self,
         sample_rate: int,
-        speech_multiplier: float = 4.0,
-        silence_multiplier: float = 2.0,
+        speech_multiplier: float = DEFAULT_SPEECH_MULTIPLIER,
+        silence_multiplier: float = DEFAULT_SILENCE_MULTIPLIER,
     ) -> None:
-        self._processor = AudioProcessor(sample_rate=sample_rate, enable_normalization=False)
-        self._gate = AdaptiveVADThreshold(
+        self.processor = AudioProcessor(sample_rate=sample_rate, enable_normalization=False)
+        self.gate = AdaptiveVADThreshold(
             speech_multiplier=speech_multiplier,
             silence_multiplier=silence_multiplier,
         )
-        self._lock = threading.Lock()
-        self._speech_detected = False
-        self._last_speech_mono: Optional[float] = None
+        self.lock = threading.Lock()
+        self.speech_detected = False
+        self.last_speech_mono: Optional[float] = None
 
     def reset(self) -> None:
-        with self._lock:
-            self._processor.reset()
-            self._speech_detected = False
-            self._last_speech_mono = None
+        with self.lock:
+            self.processor.reset()
+            self.speech_detected = False
+            self.last_speech_mono = None
 
     def feed_pcm16(self, audio_bytes: bytes, now: Optional[float] = None) -> None:
         if not audio_bytes:
             return
-        ts = time.monotonic() if now is None else now
-        _audio, energy = self._processor.process_chunk(audio_bytes)
-        with self._lock:
-            likely_speech = energy > self._gate.speech_threshold
-            noise = self._processor.update_noise_floor(energy, likely_speech)
+        timestamp_mono = time.monotonic() if now is None else now
+        _, energy = self.processor.process_chunk(audio_bytes)
+        with self.lock:
+            likely_speech = energy > self.gate.speech_threshold
+            noise = self.processor.update_noise_floor(energy, likely_speech)
             if noise.is_stable:
-                self._gate.update(noise.value)
-            if self._gate.is_speech(energy):
-                self._speech_detected = True
-                self._last_speech_mono = ts
-            elif self._speech_detected and not self._gate.is_silence(energy):
-                self._last_speech_mono = ts
+                self.gate.update(noise.value)
+            if self.gate.is_speech(energy):
+                self.speech_detected = True
+                self.last_speech_mono = timestamp_mono
+            elif self.speech_detected and not self.gate.is_silence(energy):
+                self.last_speech_mono = timestamp_mono
 
     def trailing_silence_seconds(self, now: Optional[float] = None) -> Optional[float]:
-        with self._lock:
-            if not self._speech_detected or self._last_speech_mono is None:
+        with self.lock:
+            if not self.speech_detected or self.last_speech_mono is None:
                 return None
-            ts = time.monotonic() if now is None else now
-            return max(0.0, ts - self._last_speech_mono)
+            timestamp_mono = time.monotonic() if now is None else now
+            return max(0.0, timestamp_mono - self.last_speech_mono)
 
     def mark_active(self) -> None:
-        with self._lock:
-            if self._speech_detected:
-                self._last_speech_mono = time.monotonic()
+        with self.lock:
+            if self.speech_detected:
+                self.last_speech_mono = time.monotonic()
 
 
 class DictationBatchASRController:
@@ -200,7 +205,7 @@ class DictationBatchASRController:
         self.silence_tracker.reset()
         self.predecoder.start_session()
 
-    def _seal_ready_chunks(self) -> None:
+    def seal_ready_chunks(self) -> None:
         if self.coordinator.asr_engine is None:
             return
         cfg = self.coordinator.config.stt.parakeet
@@ -232,7 +237,7 @@ class DictationBatchASRController:
         if track_silence:
             self.silence_tracker.feed_pcm16(audio_bytes)
         if timestamp is not None:
-            self._seal_ready_chunks()
+            self.seal_ready_chunks()
 
     def start_span(self, modifiers: set[DictationModifierId], explicit_modifiers: set[DictationModifierId]) -> None:
         self.buffer.start_span(modifiers, explicit_modifiers)
@@ -444,8 +449,8 @@ class DictationCoordinator(Service):
         )
 
         self.segment_pipeline = DictationSegmentPipeline(self.alias_service)
-        self._control_phrases = active_dictation_control_phrases(config.dictation)
-        self._terminal_triggers = (config.dictation.stop_trigger, config.dictation.pause_trigger)
+        self.control_phrases = active_dictation_control_phrases(config.dictation)
+        self.terminal_triggers = (config.dictation.stop_trigger, config.dictation.pause_trigger)
         self.asr = DictationBatchASRController(self)
         self.llm_runtime = DictationLlmRuntime(self)
 
@@ -554,7 +559,7 @@ class DictationCoordinator(Service):
         return True
 
     @property
-    def prompts(self):
+    def prompts(self) -> Optional[AgenticPromptService]:
         return self.agentic_service
 
     @property
@@ -701,8 +706,8 @@ class DictationCoordinator(Service):
 
         stripped = strip_control_words(
             raw_final,
-            self._control_phrases,
-            self._terminal_triggers,
+            self.control_phrases,
+            self.terminal_triggers,
             strip_trailing_fragments=True,
         )
         final_text = self.hotword_service.apply_corrections(stripped)

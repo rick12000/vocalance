@@ -76,7 +76,7 @@ class ParakeetEngine:
         self.sample_rate: int = config.stt.sample_rate
         self.model_dir: pathlib.Path = model_dir if model_dir is not None else default_parakeet_model_dir(config)
         self.recognizer: Optional[sherpa_onnx.OfflineRecognizer] = None
-        self._decode_lock = threading.Lock()
+        self.decode_lock = threading.Lock()
         self.load_recognizer()
 
     def load_recognizer(self) -> None:
@@ -102,18 +102,18 @@ class ParakeetEngine:
             provider=PROVIDER,
         )
         logger.info("Parakeet TDT loaded in %.2fs", time.monotonic() - load_start)
-        self._warmup()
+        self.warmup()
 
-    def _warmup(self) -> None:
+    def warmup(self) -> None:
         """Run a short silent decode off the dictation path to prime ORT kernels/threadpool."""
         try:
             warm_samples = np.zeros(int(self.sample_rate * WARMUP_SECONDS), dtype=np.float32)
-            self._decode_chunk(warm_samples, self.sample_rate)
+            self.decode_chunk(warm_samples, self.sample_rate)
             logger.debug("Parakeet ONNX warm-up complete")
-        except Exception:
+        except (RuntimeError, OSError, ValueError):
             logger.warning("Parakeet ONNX warm-up failed (continuing without warm-up)", exc_info=True)
 
-    def _decode_chunk(self, samples: np.ndarray, sample_rate: int) -> str:
+    def decode_chunk(self, samples: np.ndarray, sample_rate: int) -> str:
         if self.recognizer is None:
             raise RuntimeError("ParakeetEngine recognizer is not initialized")
         if samples.dtype != np.float32 or not samples.flags.c_contiguous:
@@ -126,11 +126,11 @@ class ParakeetEngine:
 
     def transcribe_pcm(self, samples: np.ndarray, sample_rate: int | None = None) -> str:
         """Transcribe float32 mono PCM, splitting at quiet pauses when longer than the cap."""
-        sr = sample_rate if sample_rate is not None else self.sample_rate
+        sample_rate_hz = sample_rate if sample_rate is not None else self.sample_rate
         if samples.size == 0:
             return ""
         cfg = self.parakeet_config
-        duration = float(samples.size) / float(sr)
+        duration = float(samples.size) / float(sample_rate_hz)
         if duration < cfg.min_audio_seconds:
             logger.debug("Skipping ultra-short audio span (%.3fs < %.3fs)", duration, cfg.min_audio_seconds)
             return ""
@@ -138,7 +138,7 @@ class ParakeetEngine:
         prepared = normalize_audio_gain(samples) if cfg.normalize_gain else samples
         chunks = split_at_pauses(
             prepared,
-            sr,
+            sample_rate_hz,
             max_segment_seconds=cfg.max_segment_seconds,
             search_seconds=cfg.pause_search_seconds,
             pause_window_ms=cfg.pause_window_ms,
@@ -148,11 +148,11 @@ class ParakeetEngine:
 
         decode_start = time.monotonic()
         parts: list[str] = []
-        with self._decode_lock:
+        with self.decode_lock:
             if self.recognizer is None:
                 return ""
             for chunk in chunks:
-                text = self._decode_chunk(chunk, sr)
+                text = self.decode_chunk(chunk, sample_rate_hz)
                 if text:
                     parts.append(text)
         elapsed_ms = (time.monotonic() - decode_start) * 1000.0
@@ -176,6 +176,6 @@ class ParakeetEngine:
         return results
 
     async def shutdown(self) -> None:
-        with self._decode_lock:
+        with self.decode_lock:
             self.recognizer = None
         logger.info("ParakeetEngine shut down")

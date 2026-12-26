@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 from PySide6.QtWidgets import QApplication
 
-from vocalance.app.config.app_config import AppInfoConfig, GlobalAppConfig
+from vocalance.app.config.app_config import ASR_MODEL_ARTIFACT, AppInfoConfig, GlobalAppConfig
 from vocalance.app.config.logging_config import setup_logging
 from vocalance.app.event_bus import EventBus
 from vocalance.app.lifecycle.lifecycle import AppLifecycle
@@ -31,11 +31,11 @@ from vocalance.app.ui.utils.window_icon_manager import WindowIconManager
 logger = logging.getLogger(__name__)
 
 
-def build_validator(c: Dict[str, Any]) -> ProtectedTermsValidator:
+def build_validator(container: Dict[str, Any]) -> ProtectedTermsValidator:
     from vocalance.app.services.command_flow.management.protected_terms_validator import ProtectedTermsValidator
 
-    validator = ProtectedTermsValidator(config=c["config"], storage=c["storage"])
-    validator.setup_invalidation_subscriptions(c["event_bus"])
+    validator = ProtectedTermsValidator(config=container["config"], storage=container["storage"])
+    validator.setup_invalidation_subscriptions(container["event_bus"])
     return validator
 
 
@@ -184,9 +184,8 @@ def construct_services(ctx: Dict[str, Any]) -> List[ServiceSpec]:
 
 def parakeet_assets_ready() -> bool:
     """Return True if the Parakeet TDT model files are present in the expected location."""
-    asr_dir = Path(__file__).parent / "app" / "assets" / "asr" / "parakeet-tdt-0.6b-v2-int8"
-    required = ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"]
-    return all((asr_dir / f).is_file() for f in required)
+    asr_dir = Path(__file__).parent / "app" / "assets" / "asr" / ASR_MODEL_ARTIFACT.local_folder_name
+    return all((asr_dir / filename).is_file() for filename in ASR_MODEL_ARTIFACT.filenames)
 
 
 def validate_critical_assets(config: GlobalAppConfig) -> bool:

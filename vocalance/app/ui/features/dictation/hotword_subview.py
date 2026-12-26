@@ -1,5 +1,5 @@
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 from PySide6.QtGui import QTextOption
 from PySide6.QtWidgets import QMessageBox, QVBoxLayout, QWidget
@@ -20,7 +20,7 @@ class QtHotwordSubView(QWidget):
         self.controller = None
         self.setup_ui()
 
-    def set_controller(self, controller) -> None:
+    def set_controller(self, controller: Any) -> None:
         """Wire signals and request the saved hotword list."""
         self.controller = controller
         self.controller.hotwords_loaded.connect(self.on_hotwords_loaded)

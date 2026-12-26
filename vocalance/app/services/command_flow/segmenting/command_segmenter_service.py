@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 PICKUP_MARGIN = {"quiet": 1.6, "normal": 2.2, "noisy": 3.5}
 PAUSE_CHUNKS = {"short": 4, "medium": 7, "long": 10}
-_VOICE_SETTING_PATHS = frozenset({"vad.command_pickup", "vad.command_end_pause"})
+VOICE_SETTING_PATHS = frozenset({"vad.command_pickup", "vad.command_end_pause"})
 
 
 class CommandSegmenterService(Service):
@@ -41,14 +41,14 @@ class CommandSegmenterService(Service):
             enable_normalization=False,
         )
         self.audio_processor.noise_floor_percentile = 50
-        self.segmenter = self._build_segmenter()
+        self.segmenter = self.build_segmenter()
         self.utterance_count = 0
-        self._active_onset_ts: Optional[float] = None
+        self.active_onset_ts: Optional[float] = None
 
-        self.subscribe(AudioChunkCapturedEvent, self._handle_audio_chunk)
-        self.subscribe(SettingsChangedEvent, self._handle_settings_changed)
+        self.subscribe(AudioChunkCapturedEvent, self.handle_audio_chunk)
+        self.subscribe(SettingsChangedEvent, self.handle_settings_changed)
 
-    def _build_segmenter(self) -> UtteranceSegmenter:
+    def build_segmenter(self) -> UtteranceSegmenter:
         vad = self.config.vad
         chunk_seconds = float(self.config.audio.capture_chunk_duration_seconds)
         chunks_per_second = 1.0 / chunk_seconds if chunk_seconds > 0 else 1.0 / 0.03
@@ -66,17 +66,17 @@ class CommandSegmenterService(Service):
         )
         return UtteranceSegmenter(segment_config, self.audio_processor, self.config.audio.sample_rate)
 
-    def _handle_audio_chunk(self, event: AudioChunkCapturedEvent) -> None:
+    def handle_audio_chunk(self, event: AudioChunkCapturedEvent) -> None:
         hits = self.segmenter.feed_pcm_chunk(event.pcm_bytes, event.timestamp, False)
         closed_id = None
         if any(isinstance(hit, Clip) for hit in hits):
             self.utterance_count += 1
             closed_id = self.utterance_count
-        self._submit_segmented_chunk(event=event, closed_utterance_id=closed_id)
+        self.submit_segmented_chunk(event=event, closed_utterance_id=closed_id)
         for hit in hits:
-            self._dispatch_hit(hit, event.timestamp)
+            self.dispatch_hit(hit, event.timestamp)
 
-    def _submit_segmented_chunk(self, event: AudioChunkCapturedEvent, closed_utterance_id: Optional[int]) -> None:
+    def submit_segmented_chunk(self, event: AudioChunkCapturedEvent, closed_utterance_id: Optional[int]) -> None:
         self.event_bus.submit(
             SegmentedAudioChunkEvent(
                 pcm_bytes=event.pcm_bytes,
@@ -86,16 +86,16 @@ class CommandSegmenterService(Service):
             )
         )
 
-    def _dispatch_hit(self, hit: SegmentHit, chunk_ts: float) -> None:
+    def dispatch_hit(self, hit: SegmentHit, chunk_ts: float) -> None:
         if isinstance(hit, Onset):
-            self._active_onset_ts = hit.ts
+            self.active_onset_ts = hit.ts
             self.event_bus.submit(AudioDetectedEvent(timestamp=hit.ts))
         elif isinstance(hit, Clip):
             duration_s = len(hit.pcm_bytes) / (2.0 * hit.sample_rate)
             duration_ms = duration_s * 1000.0
             clip_start_ts = chunk_ts - duration_s
-            onset_ts = self._active_onset_ts
-            self._active_onset_ts = None
+            onset_ts = self.active_onset_ts
+            self.active_onset_ts = None
             # Small 20 ms attack pad avoids nibbling the tail of a word spoken right before "amber".
             start_ts = max(clip_start_ts, onset_ts - 0.02) if onset_ts is not None else clip_start_ts
             logger.info("[VAD] clip closed id=%d duration=%.0f ms", self.utterance_count, duration_ms)
@@ -109,8 +109,8 @@ class CommandSegmenterService(Service):
                 )
             )
 
-    def _handle_settings_changed(self, event: SettingsChangedEvent) -> None:
-        if _VOICE_SETTING_PATHS.intersection(event.updated_settings):
+    def handle_settings_changed(self, event: SettingsChangedEvent) -> None:
+        if VOICE_SETTING_PATHS.intersection(event.updated_settings):
             vad = self.config.vad
             margin = PICKUP_MARGIN[vad.command_pickup]
             self.segmenter.set_voice_gate(

@@ -3,61 +3,61 @@ from datetime import datetime
 import pytest
 
 from vocalance.app.events.dictation_events import AgenticPromptUiOperationEvent
+from vocalance.app.services.dictation_flow.llm import llm_service as llm_service_mod
 from vocalance.app.services.dictation_flow.llm.agentic_prompt_service import (
-    _CLARITY_FORMAT_PROMPT,
-    _CLARITY_FORMAT_PROMPT_STEPS,
-    _DEFAULT_PROMPT,
-    _DEFAULT_PROMPT_NAME,
-    _DEFAULT_PROMPT_STEPS,
-    _EMAIL_FORMAT_PROMPT_STEPS,
-    _NON_NEGOTIABLE_CONSTRAINTS,
-    _SYSTEM_PROMPTS,
+    CLARITY_FORMAT_PROMPT,
+    CLARITY_FORMAT_PROMPT_STEPS,
+    DEFAULT_PROMPT,
+    DEFAULT_PROMPT_NAME,
+    DEFAULT_PROMPT_STEPS,
+    EMAIL_FORMAT_PROMPT_STEPS,
+    NON_NEGOTIABLE_CONSTRAINTS,
+    NUMBERS_AND_DATES_BRIEF,
+    SYSTEM_PROMPTS,
     AgenticPromptService,
 )
 from vocalance.app.services.dictation_flow.llm.dictation_messages import (
-    _DICTATION_SYSTEM_STUB,
-    _TRANSCRIPT_BEGIN,
-    _TRANSCRIPT_END,
+    DICTATION_SYSTEM_STUB,
+    TRANSCRIPT_BEGIN,
+    TRANSCRIPT_END,
 )
 from vocalance.app.services.dictation_flow.llm.formatter_output_rules import OUTPUT_SLOP_AND_FORMATTING_RULE
-from vocalance.app.services.dictation_flow.llm.llm_service import _AMEND_SYSTEM_BASE
+from vocalance.app.services.dictation_flow.llm.llm_service import AMEND_SYSTEM_BASE
 from vocalance.app.services.storage.storage_models import AgenticPrompt, AgenticPromptsData
 
 
 def test_shipped_prompts_share_non_negotiable_constraints():
     all_steps = [
-        *_DEFAULT_PROMPT_STEPS,
-        *(step for spec in _SYSTEM_PROMPTS for step in spec.steps),
+        *DEFAULT_PROMPT_STEPS,
+        *(step for spec in SYSTEM_PROMPTS for step in spec.steps),
     ]
     for step_text in all_steps:
-        assert _NON_NEGOTIABLE_CONSTRAINTS in step_text
+        assert NON_NEGOTIABLE_CONSTRAINTS in step_text
         assert "Your only task" in step_text
 
 
 def test_shipped_prompts_are_split_into_sequential_steps():
-    assert len(_DEFAULT_PROMPT_STEPS) == 2
-    assert len(_EMAIL_FORMAT_PROMPT_STEPS) == 2
-    assert len(_CLARITY_FORMAT_PROMPT_STEPS) == 3
+    assert len(DEFAULT_PROMPT_STEPS) == 2
+    assert len(EMAIL_FORMAT_PROMPT_STEPS) == 2
+    assert len(CLARITY_FORMAT_PROMPT_STEPS) == 3
 
 
 def test_clarity_allows_reorder_default_does_not():
-    assert "reorder and rephrase for clarity" in _CLARITY_FORMAT_PROMPT
-    assert "Do not summarize, change style, or reorder ideas" in _DEFAULT_PROMPT
+    assert "reorder and rephrase for clarity" in CLARITY_FORMAT_PROMPT
+    assert "Do not summarize, change style, or reorder ideas" in DEFAULT_PROMPT
 
 
 def test_default_and_clarity_share_numbers_and_differ_on_fidelity():
-    from vocalance.app.services.dictation_flow.llm.agentic_prompt_service import _NUMBERS_AND_DATES_BRIEF
-
-    assert _NUMBERS_AND_DATES_BRIEF.strip() in _DEFAULT_PROMPT
-    assert _NUMBERS_AND_DATES_BRIEF.strip() in _CLARITY_FORMAT_PROMPT
-    assert "High-fidelity" in _DEFAULT_PROMPT
-    assert "Actively structure" in _CLARITY_FORMAT_PROMPT
+    assert NUMBERS_AND_DATES_BRIEF.strip() in DEFAULT_PROMPT
+    assert NUMBERS_AND_DATES_BRIEF.strip() in CLARITY_FORMAT_PROMPT
+    assert "High-fidelity" in DEFAULT_PROMPT
+    assert "Actively structure" in CLARITY_FORMAT_PROMPT
 
 
 def test_shipped_prompts_avoid_semicolons_and_em_dashes():
     all_steps = [
-        *_DEFAULT_PROMPT_STEPS,
-        *(step for spec in _SYSTEM_PROMPTS for step in spec.steps),
+        *DEFAULT_PROMPT_STEPS,
+        *(step for spec in SYSTEM_PROMPTS for step in spec.steps),
     ]
     for step_text in all_steps:
         assert ";" not in step_text
@@ -102,7 +102,7 @@ async def test_llm_service_runs_sequential_steps_with_single_load(llm_service, m
     monkeypatch.setattr(llm_service.model_downloader, "model_bundle_complete", lambda _fns: True)
     monkeypatch.setattr(llm_service.model_downloader, "get_model_path", lambda _fn: __file__)
 
-    def fake_load(_path, _spec):
+    def fake_load(path, spec):
         nonlocal load_count
         load_count += 1
         return object()
@@ -141,8 +141,6 @@ async def test_llm_service_runs_sequential_steps_with_single_load(llm_service, m
 
 
 async def test_llm_service_runs_sequential_steps_on_local_endpoint(llm_service, monkeypatch):
-    from vocalance.app.services.dictation_flow.llm import llm_service as llm_service_mod
-
     llm_service.config.llm.provider = "local_endpoint"
     llm_service.config.llm.local_endpoint_base_url = "http://127.0.0.1:11434/v1"
     llm_service.config.llm.local_endpoint_model = "local-test-model"
@@ -194,11 +192,11 @@ async def test_initialize_syncs_stale_default_name(mock_event_bus, app_config, a
     await service.initialize()
 
     defaults = [p for p in service.get_all_prompts() if p.is_default]
-    assert defaults[0].name == _DEFAULT_PROMPT_NAME
+    assert defaults[0].name == DEFAULT_PROMPT_NAME
 
 
 async def test_ensure_system_prompts_syncs_stale_name(mock_event_bus, app_config, agentic_prompts_storage):
-    default = AgenticPrompt(id="d1", text="x", name=_DEFAULT_PROMPT_NAME, created_at=datetime.now().isoformat(), is_default=True)
+    default = AgenticPrompt(id="d1", text="x", name=DEFAULT_PROMPT_NAME, created_at=datetime.now().isoformat(), is_default=True)
     stale_email = AgenticPrompt(
         id="e1",
         text="old",
@@ -217,7 +215,7 @@ async def test_ensure_system_prompts_syncs_stale_name(mock_event_bus, app_config
 
 
 async def test_ensure_system_prompts_preserves_user_customised_name(mock_event_bus, app_config, agentic_prompts_storage):
-    default = AgenticPrompt(id="d1", text="x", name=_DEFAULT_PROMPT_NAME, created_at=datetime.now().isoformat(), is_default=True)
+    default = AgenticPrompt(id="d1", text="x", name=DEFAULT_PROMPT_NAME, created_at=datetime.now().isoformat(), is_default=True)
     custom_email = AgenticPrompt(
         id="e1",
         text="custom",
@@ -236,7 +234,7 @@ async def test_ensure_system_prompts_preserves_user_customised_name(mock_event_b
 
 
 async def test_initialize_does_not_duplicate_system_prompts(mock_event_bus, app_config, agentic_prompts_storage):
-    default = AgenticPrompt(id="d1", text="x", name=_DEFAULT_PROMPT_NAME, created_at=datetime.now().isoformat(), is_default=True)
+    default = AgenticPrompt(id="d1", text="x", name=DEFAULT_PROMPT_NAME, created_at=datetime.now().isoformat(), is_default=True)
     email = AgenticPrompt(
         id="e1",
         text="e",
@@ -358,23 +356,23 @@ def test_build_messages_puts_rules_and_transcript_in_user(llm_service, extra):
     messages = llm_service.build_messages(extra, "raw input")
 
     assert len(messages) == 2
-    assert _DICTATION_SYSTEM_STUB in messages[0]["content"]
+    assert DICTATION_SYSTEM_STUB in messages[0]["content"]
     assert OUTPUT_SLOP_AND_FORMATTING_RULE in messages[0]["content"]
     user = messages[1]["content"]
-    assert _TRANSCRIPT_BEGIN in user
-    assert _TRANSCRIPT_END in user
+    assert TRANSCRIPT_BEGIN in user
+    assert TRANSCRIPT_END in user
     assert "raw input" in user
     if extra:
         assert extra in user
     else:
-        assert _DEFAULT_PROMPT in user
+        assert DEFAULT_PROMPT in user
 
 
 async def test_ensure_default_prompt_syncs_text_from_code(mock_event_bus, app_config, agentic_prompts_storage):
     stale = AgenticPrompt(
         id="d1",
         text="old bundled default prompt",
-        name=_DEFAULT_PROMPT_NAME,
+        name=DEFAULT_PROMPT_NAME,
         created_at=datetime.now().isoformat(),
         is_default=True,
     )
@@ -392,7 +390,7 @@ def test_build_amend_messages_embeds_base_extra_and_inputs(llm_service, extra):
 
     assert len(messages) == 2
     system = messages[0]["content"]
-    assert system.startswith(_AMEND_SYSTEM_BASE)
+    assert system.startswith(AMEND_SYSTEM_BASE)
     assert OUTPUT_SLOP_AND_FORMATTING_RULE in system
     assert (extra in system) if extra else True
     user = messages[1]["content"]

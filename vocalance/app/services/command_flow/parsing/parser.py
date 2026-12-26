@@ -101,9 +101,9 @@ class CentralizedCommandParser(Service):
         self.sound_to_command_mapping: Dict[str, str] = {}
         self.pause_state_manager = pause_state_manager
         self.triggers: CommandParserTriggers = build_triggers_from_config(app_config)
-        self._command_interval_lock = asyncio.Lock()
-        self._last_command_executed_mono: Optional[float] = None
-        self._last_repeatable_command: Optional[BaseCommand] = None
+        self.command_interval_lock = asyncio.Lock()
+        self.last_command_executed_mono: Optional[float] = None
+        self.last_repeatable_command: Optional[BaseCommand] = None
 
         self.subscribe(CommandTextRecognizedEvent, self.handle_command_text_recognized)
         self.subscribe(CustomSoundRecognizedEvent, self.handle_custom_sound_recognized)
@@ -115,14 +115,14 @@ class CentralizedCommandParser(Service):
         if not text or not text.strip():
             return
         src = source or "unknown"
-        async with self._command_interval_lock:
+        async with self.command_interval_lock:
             now = time.monotonic()
             min_interval_s = self.app_config.command_parser.min_command_interval_ms / 1000.0
-            if self._last_command_executed_mono is not None and (now - self._last_command_executed_mono) < min_interval_s:
+            if self.last_command_executed_mono is not None and (now - self.last_command_executed_mono) < min_interval_s:
                 logger.info(
                     "[PARSER] throttled %r (dt=%.0f ms < %.0f ms)",
                     text,
-                    (now - self._last_command_executed_mono) * 1000.0,
+                    (now - self.last_command_executed_mono) * 1000.0,
                     min_interval_s * 1000.0,
                 )
                 return
@@ -138,16 +138,16 @@ class CentralizedCommandParser(Service):
                         return
 
                 if isinstance(parsed, RepeatCommand):
-                    if self._last_repeatable_command is not None:
-                        await self.publish_command_event(self._last_repeatable_command, src)
-                        self._last_command_executed_mono = time.monotonic()
+                    if self.last_repeatable_command is not None:
+                        await self.publish_command_event(self.last_repeatable_command, src)
+                        self.last_command_executed_mono = time.monotonic()
                     return
 
                 logger.info("[PARSER] %r -> %s", normalized, type(parsed).__name__)
                 await self.publish_command_event(parsed, src)
-                self._last_command_executed_mono = time.monotonic()
+                self.last_command_executed_mono = time.monotonic()
                 if is_repeatable_command(parsed):
-                    self._last_repeatable_command = parsed
+                    self.last_repeatable_command = parsed
             else:
                 logger.info("[PARSER] no-match %r -> %s", normalized, type(parsed).__name__)
 

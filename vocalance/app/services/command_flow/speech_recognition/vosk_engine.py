@@ -60,18 +60,18 @@ class VoskEngine:
 
     def __init__(self, model_path: str, sample_rate: int, config: GlobalAppConfig) -> None:
         self.config = config
-        self._sample_rate = sample_rate
-        self._model_path = model_path
+        self.sample_rate = sample_rate
+        self.model_path = model_path
 
-        self._model = vosk.Model(model_path)
-        self._recognizer = vosk.KaldiRecognizer(self._model, sample_rate)
-        self._recognizer.SetWords(True)
-        self._recognizer.SetPartialWords(True)
-        self._recognizer_lock = asyncio.Lock()
+        self.model: Optional[vosk.Model] = vosk.Model(model_path)
+        self.recognizer: Optional[vosk.KaldiRecognizer] = vosk.KaldiRecognizer(self.model, sample_rate)
+        self.recognizer.SetWords(True)
+        self.recognizer.SetPartialWords(True)
+        self.recognizer_lock = asyncio.Lock()
 
     def build_open_recognizer(self) -> vosk.KaldiRecognizer:
         """Create an unconstrained English LM ``KaldiRecognizer`` sharing the loaded model."""
-        recognizer = vosk.KaldiRecognizer(self._model, self._sample_rate)
+        recognizer = vosk.KaldiRecognizer(self.model, self.sample_rate)
         recognizer.SetWords(True)
         recognizer.SetPartialWords(True)
         return recognizer
@@ -79,7 +79,7 @@ class VoskEngine:
     def build_grammar_recognizer(self, words: Iterable[str]) -> vosk.KaldiRecognizer:
         """Create a lightweight FST candidate spotter sharing the loaded model (never executes directly)."""
         vocab = sorted({word.lower().strip() for word in words if word and word.strip()} | {"[unk]"})
-        return vosk.KaldiRecognizer(self._model, self._sample_rate, json.dumps(vocab))
+        return vosk.KaldiRecognizer(self.model, self.sample_rate, json.dumps(vocab))
 
     def recognize_with_confidence_sync(
         self,
@@ -90,7 +90,7 @@ class VoskEngine:
         """Run one recognizer on a preprocessed clip and return ``(lowercase_text, min_word_confidence)``."""
         if not audio_bytes:
             return "", 0.0
-        cleaned_audio = preprocess_command_audio(audio_bytes=audio_bytes, sample_rate=self._sample_rate)
+        cleaned_audio = preprocess_command_audio(audio_bytes=audio_bytes, sample_rate=self.sample_rate)
         recognizer.Reset()
         recognizer.AcceptWaveform(cleaned_audio)
         result = json.loads(recognizer.FinalResult())
@@ -109,7 +109,7 @@ class VoskEngine:
     ) -> tuple[str, float]:
         """Run the unconstrained English LM recognizer and return ``(lowercase_text, min_word_confidence)``."""
         return self.recognize_with_confidence_sync(
-            recognizer=self._recognizer,
+            recognizer=self.recognizer,
             audio_bytes=audio_bytes,
             homophone_words=homophone_words,
         )
@@ -125,11 +125,11 @@ class VoskEngine:
 
     def recognize_sync(self, audio_bytes: bytes, sample_rate: Optional[int] = None) -> str:
         """Run Vosk on one chunk synchronously; returns final text or empty string."""
-        return self.recognize_with_recognizer_sync(recognizer=self._recognizer, audio_bytes=audio_bytes)
+        return self.recognize_with_recognizer_sync(recognizer=self.recognizer, audio_bytes=audio_bytes)
 
     async def recognize(self, audio_bytes: bytes, sample_rate: Optional[int] = None) -> str:
         """Thread-off ``recognize_sync`` behind the internal recognizer lock."""
-        async with self._recognizer_lock:
+        async with self.recognizer_lock:
             return await run_blocking(self.recognize_sync, audio_bytes, sample_rate, name="vosk-recognize")
 
     def recognize_words_sync(self, audio_bytes: bytes) -> list[RecognizedWord]:
@@ -137,7 +137,7 @@ class VoskEngine:
         if not audio_bytes:
             return []
 
-        recognizer = vosk.KaldiRecognizer(self._model, self._sample_rate)
+        recognizer = vosk.KaldiRecognizer(self.model, self.sample_rate)
         recognizer.SetWords(True)
         results = []
         if recognizer.AcceptWaveform(audio_bytes):
@@ -151,16 +151,16 @@ class VoskEngine:
 
     async def recognize_words(self, audio_bytes: bytes) -> list[RecognizedWord]:
         """Thread-off ``recognize_words_sync`` behind the internal recognizer lock."""
-        async with self._recognizer_lock:
+        async with self.recognizer_lock:
             return await run_blocking(self.recognize_words_sync, audio_bytes, name="vosk-recognize-words")
 
     async def shutdown(self) -> None:
         """Release the Kaldi recognizer and model under lock, then collect."""
-        async with self._recognizer_lock:
-            if getattr(self, "_recognizer", None) is not None:
-                del self._recognizer
-                self._recognizer = None
-            if getattr(self, "_model", None) is not None:
-                del self._model
-                self._model = None
+        async with self.recognizer_lock:
+            if getattr(self, "recognizer", None) is not None:
+                del self.recognizer
+                self.recognizer = None
+            if getattr(self, "model", None) is not None:
+                del self.model
+                self.model = None
         gc.collect()

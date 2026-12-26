@@ -21,9 +21,7 @@ async def test_segmenter_hits_dispatch_to_matching_events(command_segmenter_serv
     clip = Clip(pcm_bytes=b"\x01\x02\x03\x04", sample_rate=16000)
     command_segmenter_service.segmenter.feed_pcm_chunk = Mock(return_value=[Onset(ts=12.5), clip])
 
-    command_segmenter_service._handle_audio_chunk(
-        AudioChunkCapturedEvent(pcm_bytes=b"\x00\x00", timestamp=12.5, sample_rate=16000)
-    )
+    command_segmenter_service.handle_audio_chunk(AudioChunkCapturedEvent(pcm_bytes=b"\x00\x00", timestamp=12.5, sample_rate=16000))
     await asyncio.sleep(0.05)
 
     assert len(detected) == 1
@@ -45,7 +43,7 @@ async def test_segmenter_hits_dispatch_to_matching_events(command_segmenter_serv
 async def test_voice_gate_applied_only_for_relevant_setting(command_segmenter_service, updated_settings, should_apply):
     command_segmenter_service.segmenter.set_voice_gate = Mock()
 
-    command_segmenter_service._handle_settings_changed(SettingsChangedEvent(updated_settings=updated_settings, all_settings={}))
+    command_segmenter_service.handle_settings_changed(SettingsChangedEvent(updated_settings=updated_settings, all_settings={}))
 
     if should_apply:
         command_segmenter_service.segmenter.set_voice_gate.assert_called_once()
@@ -88,7 +86,7 @@ async def test_each_utterance_closes_with_the_id_its_clip_carries(
     clips = event_collector(CommandAudioSegmentReadyEvent)
 
     for chunk in [silence_chunk_bytes] * 2 + [speech_chunk_bytes] + [silence_chunk_bytes] * 8:
-        command_segmenter_service._handle_audio_chunk(AudioChunkCapturedEvent(pcm_bytes=chunk, timestamp=1.0, sample_rate=16000))
+        command_segmenter_service.handle_audio_chunk(AudioChunkCapturedEvent(pcm_bytes=chunk, timestamp=1.0, sample_rate=16000))
     await asyncio.sleep(0.05)
 
     assert len(clips) == 1

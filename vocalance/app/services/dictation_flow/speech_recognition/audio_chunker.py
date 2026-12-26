@@ -13,15 +13,27 @@ from vocalance.app.events.dictation_events import DictationModifierId
 INT16_SCALE = 1.0 / 32768.0
 DEFAULT_SAMPLE_RATE = 16000
 FRAME_SECONDS = 0.01  # 10 ms RMS energy frames
+DEFAULT_FROM_FRAME = 0
+DEFAULT_MAX_SEGMENT_SECONDS = 30.0
+DEFAULT_MIN_CHUNK_SECONDS = 15.0
+DEFAULT_SEARCH_SECONDS = 4.0
+DEFAULT_PAUSE_WINDOW_MS = 100
+DEFAULT_PAUSE_ENERGY_RATIO = 0.5
+DEFAULT_TAIL_ALLOWANCE_SECONDS = 0.5
+DEFAULT_BG_PAUSE_WINDOW_MS = 350
+DEFAULT_BG_PAUSE_RMS_RATIO = 0.15
+DEFAULT_BG_PAUSE_MIN_RMS = 0.008
+DEFAULT_LIVE_TAIL_GUARD_SECONDS = 2.5
+DEFAULT_SCAN_INTERVAL_SECONDS = 0.5
 
 # Unspaced CJK characters/punctuation so mixed or CJK segments never get spurious spaces.
-_UNSPACED_CJK_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff\u3000-\u303f\uff00-\uff65\ufe10-\ufe1f\ufe30-\ufe4f]$")
-_STARTS_UNSPACED_CJK_RE = re.compile(
+UNSPACED_CJK_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff\u3000-\u303f\uff00-\uff65\ufe10-\ufe1f\ufe30-\ufe4f]$")
+STARTS_UNSPACED_CJK_RE = re.compile(
     r"^[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff\u3000-\u303f\uff00-\uff65\ufe10-\ufe1f\ufe30-\ufe4f]"
 )
 
 
-def _frame_energies(samples: np.ndarray, frame_samples: int) -> np.ndarray:
+def frame_energies(samples: np.ndarray, frame_samples: int) -> np.ndarray:
     """Compute sum-of-squares energy per contiguous ``frame_samples`` frame."""
     frame_count = len(samples) // frame_samples
     if frame_count <= 0:
@@ -34,7 +46,7 @@ def find_quietest_energy_window(
     energies: np.ndarray,
     window_frames: int,
     *,
-    from_frame: int = 0,
+    from_frame: int = DEFAULT_FROM_FRAME,
     to_frame: int | None = None,
 ) -> tuple[float, float, int] | None:
     """Find the quietest contiguous ``window_frames`` stretch in ``[from_frame, to_frame)``.
@@ -66,7 +78,7 @@ def find_quietest_energy_window(
     return quietest_energy, boundary_energy, mid_frame
 
 
-def _find_pause_cut(
+def find_pause_cut(
     samples: np.ndarray,
     earliest: int,
     limit: int,
@@ -76,7 +88,7 @@ def _find_pause_cut(
 ) -> int:
     """Return sample index to cut at inside ``[earliest, limit]``; falls back to ``limit``."""
     region = samples[earliest:limit]
-    energies = _frame_energies(region, frame_samples)
+    energies = frame_energies(region, frame_samples)
     found = find_quietest_energy_window(energies, window_frames)
     if found is None:
         return limit
@@ -86,22 +98,38 @@ def _find_pause_cut(
     return earliest + mid_frame * frame_samples
 
 
+def compute_fallback_cap_cut(
+    samples: np.ndarray,
+    sample_rate: int,
+    max_samples: int,
+    search_seconds: float,
+    pause_window_ms: int,
+    energy_ratio: float,
+) -> int:
+    """Find the quietest fallback split point in the trailing window before ``max_samples``."""
+    frame_samples = max(1, int(round(FRAME_SECONDS * sample_rate)))
+    window_frames = max(1, int(round((pause_window_ms / 1000.0) / FRAME_SECONDS)))
+    search_samples = max(1, min(int(round(search_seconds * sample_rate)), max_samples - 1))
+    earliest = max(frame_samples * window_frames, max_samples - search_samples)
+    return find_pause_cut(samples, earliest, max_samples, frame_samples, window_frames, energy_ratio)
+
+
 def find_sustained_pause_cut(
     samples: np.ndarray,
     sample_rate: int = DEFAULT_SAMPLE_RATE,
     *,
     min_samples: int,
     max_samples: int,
-    pause_window_ms: int = 350,
-    rms_ratio: float = 0.15,
-    min_rms: float = 0.008,
+    pause_window_ms: int = DEFAULT_BG_PAUSE_WINDOW_MS,
+    rms_ratio: float = DEFAULT_BG_PAUSE_RMS_RATIO,
+    min_rms: float = DEFAULT_BG_PAUSE_MIN_RMS,
 ) -> Optional[int]:
     """Find the midpoint of the longest sustained quiet pause inside ``[min_samples, max_samples]``.
 
     Used for proactive background chunk sealing while the user is still speaking:
-    only cuts at a clear inter-phrase pause (default >= 350 ms) whose RMS stays
-    at or below ``max(min_rms, rms_ratio * p90_speech_rms)``. Returns ``None`` if
-    no qualifying pause exists yet (caller waits for a natural pause or the cap).
+    only cuts at a clear inter-phrase pause whose RMS stays at or below
+    ``max(min_rms, rms_ratio * p90_speech_rms)``. Returns ``None`` if no
+    qualifying pause exists yet.
     """
     limit = min(int(samples.size), max_samples)
     if limit <= min_samples or min_samples < 0:
@@ -109,7 +137,7 @@ def find_sustained_pause_cut(
 
     frame_samples = max(1, int(round(FRAME_SECONDS * sample_rate)))
     window_frames = max(1, int(round((pause_window_ms / 1000.0) / FRAME_SECONDS)))
-    energies = _frame_energies(samples[:limit], frame_samples)
+    energies = frame_energies(samples[:limit], frame_samples)
     if energies.size == 0:
         return None
 
@@ -155,19 +183,16 @@ def split_at_pauses(
     samples: np.ndarray,
     sample_rate: int = DEFAULT_SAMPLE_RATE,
     *,
-    max_segment_seconds: float = 30.0,
-    search_seconds: float = 4.0,
-    pause_window_ms: int = 100,
-    pause_energy_ratio: float = 0.5,
-    tail_allowance_seconds: float = 0.5,
+    max_segment_seconds: float = DEFAULT_MAX_SEGMENT_SECONDS,
+    search_seconds: float = DEFAULT_SEARCH_SECONDS,
+    pause_window_ms: int = DEFAULT_PAUSE_WINDOW_MS,
+    pause_energy_ratio: float = DEFAULT_PAUSE_ENERGY_RATIO,
+    tail_allowance_seconds: float = DEFAULT_TAIL_ALLOWANCE_SECONDS,
 ) -> list[np.ndarray]:
     """Split float32 mono PCM into disjoint chunks at quiet pauses before the length cap.
 
     Audio shorter than ``max_segment_seconds + tail_allowance_seconds`` is returned
     as a single chunk so short utterances always keep full bidirectional context.
-    When splitting, each cut searches the trailing ``search_seconds`` before the
-    limit for the quietest contiguous ``pause_window_ms`` stretch (long enough
-    that stop-consonant closures inside words are not mistaken for pauses).
     """
     if samples.size == 0:
         return []
@@ -196,7 +221,7 @@ def split_at_pauses(
         if earliest >= limit:
             cut = limit
         else:
-            cut = _find_pause_cut(samples, earliest, limit, frame_samples, window_frames, pause_energy_ratio)
+            cut = find_pause_cut(samples, earliest, limit, frame_samples, window_frames, pause_energy_ratio)
         segments.append(samples[start:cut])
         start = cut
 
@@ -204,12 +229,12 @@ def split_at_pauses(
     return segments
 
 
-def _needs_space_between(left: str, right: str) -> bool:
+def needs_space_between(left: str, right: str) -> bool:
     if not left or not right:
         return False
     if left[-1].isspace() or right[0].isspace():
         return False
-    if _UNSPACED_CJK_RE.search(left) and _STARTS_UNSPACED_CJK_RE.search(right):
+    if UNSPACED_CJK_RE.search(left) and STARTS_UNSPACED_CJK_RE.search(right):
         return False
     return True
 
@@ -224,7 +249,7 @@ def join_transcript_segments(segments: Sequence[str]) -> str:
         if not out:
             out = piece
             continue
-        out += f" {piece}" if _needs_space_between(out, piece) else piece
+        out += f" {piece}" if needs_space_between(out, piece) else piece
     return out
 
 
@@ -278,21 +303,21 @@ class SessionAudioBuffer:
 
     def __init__(self, sample_rate: int = DEFAULT_SAMPLE_RATE) -> None:
         self.sample_rate = sample_rate
-        self._lock = threading.RLock()
-        self._chunks: list[BufferedChunk] = []
-        self._total_samples = 0
-        self._next_group_id = 1
-        self._last_scan_safe_end = 0
-        self._markers: list[SpanMarker] = [SpanMarker(start_sample=0, group_id=0)]
+        self.lock = threading.RLock()
+        self.chunks: list[BufferedChunk] = []
+        self.total_sample_count = 0
+        self.next_group_id = 1
+        self.last_scan_safe_end = 0
+        self.markers: list[SpanMarker] = [SpanMarker(start_sample=0, group_id=0)]
 
     def reset(self, initial_modifiers: set[DictationModifierId] | None = None) -> None:
         mods = set(initial_modifiers) if initial_modifiers else set()
-        with self._lock:
-            self._chunks.clear()
-            self._total_samples = 0
-            self._next_group_id = 1
-            self._last_scan_safe_end = 0
-            self._markers = [SpanMarker(start_sample=0, modifiers=mods, explicit_modifiers=set(), group_id=0)]
+        with self.lock:
+            self.chunks.clear()
+            self.total_sample_count = 0
+            self.next_group_id = 1
+            self.last_scan_safe_end = 0
+            self.markers = [SpanMarker(start_sample=0, modifiers=mods, explicit_modifiers=set(), group_id=0)]
 
     def append_pcm16(self, audio_bytes: bytes, sample_rate: int, timestamp: Optional[float] = None) -> None:
         if not audio_bytes:
@@ -304,21 +329,21 @@ class SessionAudioBuffer:
             samples = resample_linear_int16(samples, sample_rate, self.sample_rate)
         duration_s = float(samples.size) / float(self.sample_rate)
         start_ts = timestamp - duration_s if timestamp is not None else None
-        with self._lock:
-            self._chunks.append(BufferedChunk(samples=samples, start_ts=start_ts, end_ts=timestamp))
-            self._total_samples += int(samples.size)
+        with self.lock:
+            self.chunks.append(BufferedChunk(samples=samples, start_ts=start_ts, end_ts=timestamp))
+            self.total_sample_count += int(samples.size)
 
     def start_span(
         self,
         modifiers: set[DictationModifierId],
         explicit_modifiers: set[DictationModifierId],
     ) -> None:
-        with self._lock:
-            group_id = self._next_group_id
-            self._next_group_id += 1
-            self._markers.append(
+        with self.lock:
+            group_id = self.next_group_id
+            self.next_group_id += 1
+            self.markers.append(
                 SpanMarker(
-                    start_sample=self._total_samples,
+                    start_sample=self.total_sample_count,
                     modifiers=set(modifiers),
                     explicit_modifiers=set(explicit_modifiers),
                     group_id=group_id,
@@ -344,22 +369,22 @@ class SessionAudioBuffer:
         if cut_end_ts <= cut_start_ts:
             return 0
 
-        with self._lock:
+        with self.lock:
             new_chunks: list[BufferedChunk] = []
             removed_ranges: list[tuple[int, int]] = []
             old_cursor = 0
             new_cursor = 0
             cut_new_pos: Optional[int] = None
 
-            for chunk in self._chunks:
-                n = int(chunk.samples.size)
+            for chunk in self.chunks:
+                sample_count = int(chunk.samples.size)
                 chunk_old_start = old_cursor
-                chunk_old_end = old_cursor + n
+                chunk_old_end = old_cursor + sample_count
                 old_cursor = chunk_old_end
 
                 if chunk.start_ts is None or chunk.end_ts is None or chunk.end_ts <= cut_start_ts or chunk.start_ts >= cut_end_ts:
                     new_chunks.append(chunk)
-                    new_cursor += n
+                    new_cursor += sample_count
                     continue
 
                 span_dur = chunk.end_ts - chunk.start_ts
@@ -371,17 +396,17 @@ class SessionAudioBuffer:
 
                 frac_start = max(0.0, min(1.0, (cut_start_ts - chunk.start_ts) / span_dur))
                 frac_end = max(0.0, min(1.0, (cut_end_ts - chunk.start_ts) / span_dur))
-                drop_start = int(round(frac_start * n))
-                drop_end = int(round(frac_end * n))
+                drop_start = int(round(frac_start * sample_count))
+                drop_end = int(round(frac_end * sample_count))
 
                 if drop_end <= drop_start:
                     new_chunks.append(chunk)
-                    new_cursor += n
+                    new_cursor += sample_count
                     continue
 
                 if drop_start > 0:
                     prefix = chunk.samples[:drop_start]
-                    prefix_end_ts = chunk.start_ts + (drop_start / float(n)) * span_dur
+                    prefix_end_ts = chunk.start_ts + (drop_start / float(sample_count)) * span_dur
                     new_chunks.append(BufferedChunk(samples=prefix, start_ts=chunk.start_ts, end_ts=prefix_end_ts))
                     new_cursor += drop_start
 
@@ -389,23 +414,23 @@ class SessionAudioBuffer:
                     cut_new_pos = new_cursor
                 removed_ranges.append((chunk_old_start + drop_start, chunk_old_start + drop_end))
 
-                if drop_end < n:
+                if drop_end < sample_count:
                     suffix = chunk.samples[drop_end:]
-                    suffix_start_ts = chunk.start_ts + (drop_end / float(n)) * span_dur
+                    suffix_start_ts = chunk.start_ts + (drop_end / float(sample_count)) * span_dur
                     new_chunks.append(BufferedChunk(samples=suffix, start_ts=suffix_start_ts, end_ts=chunk.end_ts))
-                    new_cursor += n - drop_end
+                    new_cursor += sample_count - drop_end
 
             removed_samples = sum(end - start for start, end in removed_ranges)
             if removed_samples > 0:
                 updated_markers: list[SpanMarker] = []
-                for marker in self._markers:
+                for marker in self.markers:
                     mapped = marker.start_sample
                     shift = 0
-                    for r_start, r_end in removed_ranges:
-                        if r_end <= mapped:
-                            shift += r_end - r_start
-                        elif r_start < mapped < r_end:
-                            shift += mapped - r_start
+                    for range_start, range_end in removed_ranges:
+                        if range_end <= mapped:
+                            shift += range_end - range_start
+                        elif range_start < mapped < range_end:
+                            shift += mapped - range_start
                             break
                         else:
                             break
@@ -417,24 +442,24 @@ class SessionAudioBuffer:
                             group_id=marker.group_id,
                         )
                     )
-                self._chunks = new_chunks
-                self._total_samples = new_cursor
-                self._markers = updated_markers
-                self._last_scan_safe_end = 0
+                self.chunks = new_chunks
+                self.total_sample_count = new_cursor
+                self.markers = updated_markers
+                self.last_scan_safe_end = 0
 
             if marker_at_cut is not None:
                 mods, explicit_mods = marker_at_cut
-                insert_pos = self._total_samples if cut_new_pos is None else cut_new_pos
-                group_id = self._next_group_id
-                self._next_group_id += 1
+                insert_pos = self.total_sample_count if cut_new_pos is None else cut_new_pos
+                group_id = self.next_group_id
+                self.next_group_id += 1
                 new_marker = SpanMarker(
                     start_sample=insert_pos,
                     modifiers=set(mods),
                     explicit_modifiers=set(explicit_mods),
                     group_id=group_id,
                 )
-                self._markers.append(new_marker)
-                self._markers.sort(key=lambda m: m.start_sample)
+                self.markers.append(new_marker)
+                self.markers.sort(key=lambda marker: marker.start_sample)
 
             return removed_samples
 
@@ -443,24 +468,24 @@ class SessionAudioBuffer:
         return self.excise_time_range(ts, math.inf)
 
     def total_samples(self) -> int:
-        with self._lock:
-            return self._total_samples
+        with self.lock:
+            return self.total_sample_count
 
     def duration_seconds(self) -> float:
-        with self._lock:
-            return float(self._total_samples) / float(self.sample_rate)
+        with self.lock:
+            return float(self.total_sample_count) / float(self.sample_rate)
 
-    def _slice_prefix_int16_locked(self, count: int) -> np.ndarray:
+    def slice_prefix_int16_locked(self, count: int) -> np.ndarray:
         """Copy the first ``count`` int16 samples without modifying the buffer."""
         parts: list[np.ndarray] = []
         remaining = count
-        for chunk in self._chunks:
+        for chunk in self.chunks:
             if remaining <= 0:
                 break
-            n = int(chunk.samples.size)
-            if n <= remaining:
+            sample_count = int(chunk.samples.size)
+            if sample_count <= remaining:
                 parts.append(chunk.samples)
-                remaining -= n
+                remaining -= sample_count
             else:
                 parts.append(chunk.samples[:remaining])
                 remaining = 0
@@ -468,58 +493,46 @@ class SessionAudioBuffer:
             return np.empty(0, dtype=np.int16)
         return np.concatenate(parts)
 
-    def _pop_prefix_locked(self, cut_samples: int, *, drop_leading_marker: bool) -> AudioSpan:
+    def pop_prefix_locked(self, cut_samples: int, *, drop_leading_marker: bool) -> AudioSpan:
         """Remove and return the first ``cut_samples`` as an ``AudioSpan`` preserving timestamps."""
-        lead = self._markers[0]
+        lead = self.markers[0]
         parts: list[np.ndarray] = []
         new_chunks: list[BufferedChunk] = []
         remaining = cut_samples
 
-        for chunk in self._chunks:
-            n = int(chunk.samples.size)
+        for chunk in self.chunks:
+            sample_count = int(chunk.samples.size)
             if remaining <= 0:
                 new_chunks.append(chunk)
                 continue
-            if n <= remaining:
+            if sample_count <= remaining:
                 parts.append(chunk.samples)
-                remaining -= n
+                remaining -= sample_count
                 continue
             parts.append(chunk.samples[:remaining])
             suffix = chunk.samples[remaining:]
             suffix_start_ts: Optional[float] = None
-            if chunk.start_ts is not None and chunk.end_ts is not None and n > 0:
-                suffix_start_ts = chunk.start_ts + (remaining / float(n)) * (chunk.end_ts - chunk.start_ts)
+            if chunk.start_ts is not None and chunk.end_ts is not None and sample_count > 0:
+                suffix_start_ts = chunk.start_ts + (remaining / float(sample_count)) * (chunk.end_ts - chunk.start_ts)
             new_chunks.append(BufferedChunk(samples=suffix, start_ts=suffix_start_ts, end_ts=chunk.end_ts))
             remaining = 0
 
         popped_int16 = np.concatenate(parts) if parts else np.empty(0, dtype=np.int16)
         actual_popped = int(popped_int16.size)
-        self._chunks = new_chunks
-        self._total_samples = max(0, self._total_samples - actual_popped)
-        self._last_scan_safe_end = 0
+        self.chunks = new_chunks
+        self.total_sample_count = max(0, self.total_sample_count - actual_popped)
+        self.last_scan_safe_end = 0
 
-        if drop_leading_marker and len(self._markers) > 1:
-            shifted: list[SpanMarker] = []
-            for marker in self._markers[1:]:
-                shifted.append(
-                    SpanMarker(
-                        start_sample=max(0, marker.start_sample - actual_popped),
-                        modifiers=marker.modifiers,
-                        explicit_modifiers=marker.explicit_modifiers,
-                        group_id=marker.group_id,
-                    )
-                )
-            self._markers = shifted
-        else:
-            self._markers = [
-                SpanMarker(
-                    start_sample=max(0, marker.start_sample - actual_popped),
-                    modifiers=marker.modifiers,
-                    explicit_modifiers=marker.explicit_modifiers,
-                    group_id=marker.group_id,
-                )
-                for marker in self._markers
-            ]
+        source_markers = self.markers[1:] if drop_leading_marker and len(self.markers) > 1 else self.markers
+        self.markers = [
+            SpanMarker(
+                start_sample=max(0, marker.start_sample - actual_popped),
+                modifiers=marker.modifiers,
+                explicit_modifiers=marker.explicit_modifiers,
+                group_id=marker.group_id,
+            )
+            for marker in source_markers
+        ]
 
         float_samples = np.ascontiguousarray(popped_int16.astype(np.float32) * INT16_SCALE)
         return AudioSpan(
@@ -533,16 +546,16 @@ class SessionAudioBuffer:
     def pop_ready_span(
         self,
         *,
-        min_chunk_seconds: float = 15.0,
-        max_segment_seconds: float = 30.0,
-        pause_window_ms: int = 350,
-        pause_rms_ratio: float = 0.15,
-        pause_min_rms: float = 0.008,
-        fallback_search_seconds: float = 4.0,
-        fallback_pause_window_ms: int = 100,
-        fallback_energy_ratio: float = 0.5,
-        live_tail_guard_seconds: float = 2.5,
-        scan_interval_seconds: float = 0.5,
+        min_chunk_seconds: float = DEFAULT_MIN_CHUNK_SECONDS,
+        max_segment_seconds: float = DEFAULT_MAX_SEGMENT_SECONDS,
+        pause_window_ms: int = DEFAULT_BG_PAUSE_WINDOW_MS,
+        pause_rms_ratio: float = DEFAULT_BG_PAUSE_RMS_RATIO,
+        pause_min_rms: float = DEFAULT_BG_PAUSE_MIN_RMS,
+        fallback_search_seconds: float = DEFAULT_SEARCH_SECONDS,
+        fallback_pause_window_ms: int = DEFAULT_PAUSE_WINDOW_MS,
+        fallback_energy_ratio: float = DEFAULT_PAUSE_ENERGY_RATIO,
+        live_tail_guard_seconds: float = DEFAULT_LIVE_TAIL_GUARD_SECONDS,
+        scan_interval_seconds: float = DEFAULT_SCAN_INTERVAL_SECONDS,
     ) -> Optional[AudioSpan]:
         """Pop the oldest chunk strictly older than ``live_tail_guard_seconds`` if ready.
 
@@ -553,32 +566,30 @@ class SessionAudioBuffer:
         Closed modifier spans strictly behind the guard are emitted intact with
         exact modifier boundaries.
         """
-        sr = self.sample_rate
-        if sr <= 0:
+        sample_rate = self.sample_rate
+        if sample_rate <= 0:
             return None
-        guard_samples = max(0, int(round(live_tail_guard_seconds * sr)))
-        min_samples = max(1, int(round(min_chunk_seconds * sr)))
-        max_samples = max(min_samples, int(round(max_segment_seconds * sr)))
-        scan_step = max(1, int(round(scan_interval_seconds * sr)))
+        guard_samples = max(0, int(round(live_tail_guard_seconds * sample_rate)))
+        min_samples = max(1, int(round(min_chunk_seconds * sample_rate)))
+        max_samples = max(min_samples, int(round(max_segment_seconds * sample_rate)))
+        scan_step = max(1, int(round(scan_interval_seconds * sample_rate)))
 
-        with self._lock:
-            safe_end = self._total_samples - guard_samples
-            if safe_end <= 0 or not self._chunks:
+        with self.lock:
+            safe_end = self.total_sample_count - guard_samples
+            if safe_end <= 0 or not self.chunks:
                 return None
 
-            # Drop any zero-length leading markers that are already behind the guard.
-            while len(self._markers) > 1 and self._markers[1].start_sample <= 0:
-                self._markers.pop(0)
+            while len(self.markers) > 1 and self.markers[1].start_sample <= 0:
+                self.markers.pop(0)
 
-            # Case A: a closed modifier span ends strictly before the live-tail guard.
-            if len(self._markers) > 1 and self._markers[1].start_sample <= safe_end:
-                span_end = self._markers[1].start_sample
+            if len(self.markers) > 1 and self.markers[1].start_sample <= safe_end:
+                span_end = self.markers[1].start_sample
                 if span_end <= max_samples:
-                    return self._pop_prefix_locked(span_end, drop_leading_marker=True)
-                prefix_f32 = self._slice_prefix_int16_locked(max_samples).astype(np.float32) * INT16_SCALE
+                    return self.pop_prefix_locked(span_end, drop_leading_marker=True)
+                prefix_f32 = self.slice_prefix_int16_locked(max_samples).astype(np.float32) * INT16_SCALE
                 cut = find_sustained_pause_cut(
                     prefix_f32,
-                    sr,
+                    sample_rate,
                     min_samples=min_samples,
                     max_samples=max_samples,
                     pause_window_ms=pause_window_ms,
@@ -586,29 +597,31 @@ class SessionAudioBuffer:
                     min_rms=pause_min_rms,
                 )
                 if cut is None:
-                    frame_samples = max(1, int(round(FRAME_SECONDS * sr)))
-                    fb_window = max(1, int(round((fallback_pause_window_ms / 1000.0) / FRAME_SECONDS)))
-                    fb_search = max(1, min(int(round(fallback_search_seconds * sr)), max_samples - 1))
-                    earliest = max(frame_samples * fb_window, max_samples - fb_search)
-                    cut = _find_pause_cut(prefix_f32, earliest, max_samples, frame_samples, fb_window, fallback_energy_ratio)
-                return self._pop_prefix_locked(cut, drop_leading_marker=False)
+                    cut = compute_fallback_cap_cut(
+                        prefix_f32,
+                        sample_rate,
+                        max_samples,
+                        fallback_search_seconds,
+                        fallback_pause_window_ms,
+                        fallback_energy_ratio,
+                    )
+                return self.pop_prefix_locked(cut, drop_leading_marker=False)
 
-            # Case B: open span still collecting — wait until min_chunk_seconds behind guard.
             search_limit = min(safe_end, max_samples)
-            if len(self._markers) > 1:
-                search_limit = min(search_limit, self._markers[1].start_sample)
+            if len(self.markers) > 1:
+                search_limit = min(search_limit, self.markers[1].start_sample)
             if search_limit < min_samples:
                 return None
 
-            force_cap = safe_end >= max_samples and (len(self._markers) == 1 or self._markers[1].start_sample >= max_samples)
-            if not force_cap and (safe_end - self._last_scan_safe_end) < scan_step:
+            force_cap = safe_end >= max_samples and (len(self.markers) == 1 or self.markers[1].start_sample >= max_samples)
+            if not force_cap and (safe_end - self.last_scan_safe_end) < scan_step:
                 return None
-            self._last_scan_safe_end = safe_end
+            self.last_scan_safe_end = safe_end
 
-            prefix_f32 = self._slice_prefix_int16_locked(search_limit).astype(np.float32) * INT16_SCALE
+            prefix_f32 = self.slice_prefix_int16_locked(search_limit).astype(np.float32) * INT16_SCALE
             cut = find_sustained_pause_cut(
                 prefix_f32,
-                sr,
+                sample_rate,
                 min_samples=min_samples,
                 max_samples=search_limit,
                 pause_window_ms=pause_window_ms,
@@ -616,37 +629,40 @@ class SessionAudioBuffer:
                 min_rms=pause_min_rms,
             )
             if cut is not None:
-                return self._pop_prefix_locked(cut, drop_leading_marker=False)
+                return self.pop_prefix_locked(cut, drop_leading_marker=False)
 
             if force_cap:
-                frame_samples = max(1, int(round(FRAME_SECONDS * sr)))
-                fb_window = max(1, int(round((fallback_pause_window_ms / 1000.0) / FRAME_SECONDS)))
-                fb_search = max(1, min(int(round(fallback_search_seconds * sr)), max_samples - 1))
-                earliest = max(frame_samples * fb_window, max_samples - fb_search)
-                cut = _find_pause_cut(prefix_f32, earliest, max_samples, frame_samples, fb_window, fallback_energy_ratio)
-                return self._pop_prefix_locked(cut, drop_leading_marker=False)
+                cut = compute_fallback_cap_cut(
+                    prefix_f32,
+                    sample_rate,
+                    max_samples,
+                    fallback_search_seconds,
+                    fallback_pause_window_ms,
+                    fallback_energy_ratio,
+                )
+                return self.pop_prefix_locked(cut, drop_leading_marker=False)
 
             return None
 
     def drain_spans(self) -> list[AudioSpan]:
         """Concatenate and slice buffered audio into ordered ``AudioSpan``s, then clear."""
-        with self._lock:
-            if not self._chunks or self._total_samples == 0:
-                self._chunks.clear()
-                self._total_samples = 0
-                self._last_scan_safe_end = 0
-                self._markers = [SpanMarker(start_sample=0, group_id=self._next_group_id)]
-                self._next_group_id += 1
+        with self.lock:
+            if not self.chunks or self.total_sample_count == 0:
+                self.chunks.clear()
+                self.total_sample_count = 0
+                self.last_scan_safe_end = 0
+                self.markers = [SpanMarker(start_sample=0, group_id=self.next_group_id)]
+                self.next_group_id += 1
                 return []
 
-            full_int16 = np.concatenate([chunk.samples for chunk in self._chunks])
-            markers = list(self._markers)
+            full_int16 = np.concatenate([chunk.samples for chunk in self.chunks])
+            markers = list(self.markers)
             sample_rate = self.sample_rate
-            self._chunks.clear()
-            self._total_samples = 0
-            self._last_scan_safe_end = 0
-            self._markers = [SpanMarker(start_sample=0, group_id=self._next_group_id)]
-            self._next_group_id += 1
+            self.chunks.clear()
+            self.total_sample_count = 0
+            self.last_scan_safe_end = 0
+            self.markers = [SpanMarker(start_sample=0, group_id=self.next_group_id)]
+            self.next_group_id += 1
 
         full_float = np.ascontiguousarray(full_int16.astype(np.float32) * INT16_SCALE)
         total = int(full_float.size)

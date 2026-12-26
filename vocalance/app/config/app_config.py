@@ -424,7 +424,7 @@ class LLMSamplingProfile(BaseModel):
     repeat_penalty: float = 1.0
 
 
-_FORMATTER_SAMPLING = LLMSamplingProfile(
+FORMATTER_SAMPLING = LLMSamplingProfile(
     temperature=0.5,
     top_p=0.9,
     top_k=40,
@@ -468,7 +468,7 @@ class LocalLLMArtifact(BaseModel):
 
     def formatter_sampling_profile(self) -> LLMSamplingProfile:
         """Tighter sampling for smart dictation formatting."""
-        return self.formatter_sampling or _FORMATTER_SAMPLING
+        return self.formatter_sampling or FORMATTER_SAMPLING
 
     def amend_sampling_profile(self) -> LLMSamplingProfile:
         """More open sampling for amend (spoken instructions on a selection)."""
@@ -512,7 +512,7 @@ class LocalLLMAllowList(BaseModel):
         return self.artifacts[0].id
 
 
-_QWEN35_2B_DIRECT = LLMSamplingProfile(
+QWEN35_2B_DIRECT = LLMSamplingProfile(
     temperature=1.0,
     top_p=1.0,
     top_k=20,
@@ -520,7 +520,7 @@ _QWEN35_2B_DIRECT = LLMSamplingProfile(
     presence_penalty=2.0,
     repeat_penalty=1.0,
 )
-_QWEN35_2B_THINKING = LLMSamplingProfile(
+QWEN35_2B_THINKING = LLMSamplingProfile(
     temperature=1.0,
     top_p=0.95,
     top_k=20,
@@ -528,7 +528,7 @@ _QWEN35_2B_THINKING = LLMSamplingProfile(
     presence_penalty=1.5,
     repeat_penalty=1.0,
 )
-_QWEN35_4B_DIRECT = LLMSamplingProfile(
+QWEN35_4B_DIRECT = LLMSamplingProfile(
     temperature=0.7,
     top_p=0.8,
     top_k=20,
@@ -536,7 +536,7 @@ _QWEN35_4B_DIRECT = LLMSamplingProfile(
     presence_penalty=1.5,
     repeat_penalty=1.0,
 )
-_QWEN35_4B_THINKING = LLMSamplingProfile(
+QWEN35_4B_THINKING = LLMSamplingProfile(
     temperature=1.0,
     top_p=0.95,
     top_k=20,
@@ -544,7 +544,7 @@ _QWEN35_4B_THINKING = LLMSamplingProfile(
     presence_penalty=1.5,
     repeat_penalty=1.0,
 )
-_QWEN3_INSTRUCT_2507 = LLMSamplingProfile(
+QWEN3_INSTRUCT_2507 = LLMSamplingProfile(
     temperature=0.7,
     top_p=0.8,
     top_k=20,
@@ -552,7 +552,7 @@ _QWEN3_INSTRUCT_2507 = LLMSamplingProfile(
     presence_penalty=0.0,
     repeat_penalty=1.0,
 )
-_GRANITE_42 = LLMSamplingProfile(
+GRANITE_42 = LLMSamplingProfile(
     temperature=1.0,
     top_p=0.95,
     top_k=40,
@@ -560,7 +560,7 @@ _GRANITE_42 = LLMSamplingProfile(
     presence_penalty=0.0,
     repeat_penalty=1.0,
 )
-_QWEN3_8B_DIRECT = LLMSamplingProfile(
+QWEN3_8B_DIRECT = LLMSamplingProfile(
     temperature=0.7,
     top_p=0.8,
     top_k=20,
@@ -568,7 +568,7 @@ _QWEN3_8B_DIRECT = LLMSamplingProfile(
     presence_penalty=1.5,
     repeat_penalty=1.0,
 )
-_QWEN3_8B_THINKING = LLMSamplingProfile(
+QWEN3_8B_THINKING = LLMSamplingProfile(
     temperature=1.0,
     top_p=0.95,
     top_k=20,
@@ -576,7 +576,7 @@ _QWEN3_8B_THINKING = LLMSamplingProfile(
     presence_penalty=1.5,
     repeat_penalty=1.0,
 )
-_MINISTRAL_8B_INSTRUCT = LLMSamplingProfile(
+MINISTRAL_8B_INSTRUCT = LLMSamplingProfile(
     temperature=0.7,
     top_p=0.8,
     top_k=20,
@@ -586,7 +586,7 @@ _MINISTRAL_8B_INSTRUCT = LLMSamplingProfile(
 )
 
 
-def _builtin_local_llm_allowlist() -> LocalLLMAllowList:
+def builtin_local_llm_allowlist() -> LocalLLMAllowList:
     return LocalLLMAllowList(
         artifacts=(
             LocalLLMArtifact(
@@ -596,8 +596,8 @@ def _builtin_local_llm_allowlist() -> LocalLLMAllowList:
                 gguf_filenames=("Qwen3.5-2B-Q4_K_M.gguf",),
                 model_card_url="https://huggingface.co/Qwen/Qwen3.5-2B",
                 license_url="https://huggingface.co/Qwen/Qwen3.5-2B/blob/main/LICENSE",
-                sampling=_QWEN35_2B_DIRECT,
-                thinking_sampling=_QWEN35_2B_THINKING,
+                sampling=QWEN35_2B_DIRECT,
+                thinking_sampling=QWEN35_2B_THINKING,
                 supports_thinking=True,
                 disable_thinking=True,
                 gguf_sha256={
@@ -611,7 +611,7 @@ def _builtin_local_llm_allowlist() -> LocalLLMAllowList:
                 gguf_filenames=("Qwen3-4B-Instruct-2507-Q4_K_M.gguf",),
                 model_card_url="https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507",
                 license_url="https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507/blob/main/LICENSE",
-                sampling=_QWEN3_INSTRUCT_2507,
+                sampling=QWEN3_INSTRUCT_2507,
                 supports_thinking=False,
                 disable_thinking=False,
                 gguf_sha256={
@@ -625,8 +625,8 @@ def _builtin_local_llm_allowlist() -> LocalLLMAllowList:
                 gguf_filenames=("granite-4.2-3b-Q4_K_M.gguf",),
                 model_card_url="https://huggingface.co/ibm-granite/granite-4.2-3b",
                 license_url="https://github.com/ibm-granite/granite-4.2-language-models/blob/main/LICENSE",
-                sampling=_GRANITE_42,
-                thinking_sampling=_GRANITE_42,
+                sampling=GRANITE_42,
+                thinking_sampling=GRANITE_42,
                 supports_thinking=True,
                 disable_thinking=True,
                 gguf_sha256={
@@ -640,8 +640,8 @@ def _builtin_local_llm_allowlist() -> LocalLLMAllowList:
                 gguf_filenames=("Qwen3.5-4B-Q4_K_M.gguf",),
                 model_card_url="https://huggingface.co/Qwen/Qwen3.5-4B",
                 license_url="https://huggingface.co/Qwen/Qwen3.5-4B/blob/main/LICENSE",
-                sampling=_QWEN35_4B_DIRECT,
-                thinking_sampling=_QWEN35_4B_THINKING,
+                sampling=QWEN35_4B_DIRECT,
+                thinking_sampling=QWEN35_4B_THINKING,
                 supports_thinking=True,
                 disable_thinking=True,
                 gguf_sha256={
@@ -655,7 +655,7 @@ def _builtin_local_llm_allowlist() -> LocalLLMAllowList:
                 gguf_filenames=("mistralai_Ministral-3-8B-Instruct-2512-IQ3_XS.gguf",),
                 model_card_url="https://huggingface.co/mistralai/Ministral-3-8B-Instruct-2512",
                 license_url="https://huggingface.co/mistralai/Ministral-3-8B-Instruct-2512/blob/main/LICENSE",
-                sampling=_MINISTRAL_8B_INSTRUCT,
+                sampling=MINISTRAL_8B_INSTRUCT,
                 supports_thinking=False,
                 disable_thinking=False,
                 gguf_sha256={
@@ -669,8 +669,8 @@ def _builtin_local_llm_allowlist() -> LocalLLMAllowList:
                 gguf_filenames=("Qwen_Qwen3-8B-IQ3_M.gguf",),
                 model_card_url="https://huggingface.co/Qwen/Qwen3-8B",
                 license_url="https://huggingface.co/Qwen/Qwen3-8B/blob/main/LICENSE",
-                sampling=_QWEN3_8B_DIRECT,
-                thinking_sampling=_QWEN3_8B_THINKING,
+                sampling=QWEN3_8B_DIRECT,
+                thinking_sampling=QWEN3_8B_THINKING,
                 supports_thinking=True,
                 disable_thinking=True,
                 gguf_sha256={
@@ -681,20 +681,20 @@ def _builtin_local_llm_allowlist() -> LocalLLMAllowList:
     )
 
 
-_LOCAL_LLM_ALLOWLIST: LocalLLMAllowList = _builtin_local_llm_allowlist()
-DEFAULT_LLM_MODEL_ID: str = _LOCAL_LLM_ALLOWLIST.default_id
+LOCAL_LLM_ALLOWLIST: LocalLLMAllowList = builtin_local_llm_allowlist()
+DEFAULT_LLM_MODEL_ID: str = LOCAL_LLM_ALLOWLIST.default_id
 
 
 def get_whitelisted_llm_model(model_id: str) -> Optional[LocalLLMArtifact]:
-    return _LOCAL_LLM_ALLOWLIST.artifact_for(model_id)
+    return LOCAL_LLM_ALLOWLIST.artifact_for(model_id)
 
 
 def is_whitelisted_llm_model_id(model_id: str) -> bool:
-    return _LOCAL_LLM_ALLOWLIST.has_id(model_id)
+    return LOCAL_LLM_ALLOWLIST.has_id(model_id)
 
 
 def local_llm_allowlist() -> LocalLLMAllowList:
-    return _LOCAL_LLM_ALLOWLIST
+    return LOCAL_LLM_ALLOWLIST
 
 
 class ASRModelArtifact(BaseModel):
@@ -885,26 +885,26 @@ class LLMConfig(BaseModel):
 
     @field_validator("provider")
     @classmethod
-    def validate_provider(cls, v: str) -> str:
-        if v not in ("shipped", "local_endpoint"):
+    def validate_provider(cls, value: str) -> str:
+        if value not in ("shipped", "local_endpoint"):
             return "shipped"
-        return v
+        return value
 
     @field_validator("local_endpoint_base_url")
     @classmethod
-    def validate_local_endpoint_base_url_field(cls, v: str) -> str:
+    def validate_local_endpoint_base_url_field(cls, value: str) -> str:
         from vocalance.app.services.dictation_flow.llm.local_endpoint import validate_local_endpoint_base_url
 
-        if not v or not v.strip():
+        if not value or not value.strip():
             return ""
-        return validate_local_endpoint_base_url(v)
+        return validate_local_endpoint_base_url(value)
 
     @field_validator("selected_model_id")
     @classmethod
-    def validate_selected_model_id(cls, v: str) -> str:
-        if not _LOCAL_LLM_ALLOWLIST.has_id(v):
-            return _LOCAL_LLM_ALLOWLIST.default_id
-        return v
+    def validate_selected_model_id(cls, value: str) -> str:
+        if not LOCAL_LLM_ALLOWLIST.has_id(value):
+            return LOCAL_LLM_ALLOWLIST.default_id
+        return value
 
 
 class VADConfig(BaseModel):
@@ -1367,7 +1367,7 @@ class GlobalAppConfig(BaseModel):
 
     @property
     def local_llm_allowlist(self) -> LocalLLMAllowList:
-        return _LOCAL_LLM_ALLOWLIST
+        return LOCAL_LLM_ALLOWLIST
 
 
 CONFIG_FILE_NAME = "settings.yaml"

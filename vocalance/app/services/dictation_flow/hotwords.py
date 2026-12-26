@@ -42,7 +42,7 @@ def parse_hotword_text(text: str) -> list[str]:
     return kept
 
 
-def _term_pattern(term: str) -> re.Pattern[str]:
+def term_pattern(term: str) -> re.Pattern[str]:
     """Build a case-insensitive boundary regex for a word or multi-word term."""
     escaped = re.escape(term)
     left = r"(?<![\w])" if term[0].isalnum() or term[0] == "_" else ""
@@ -59,19 +59,19 @@ def apply_hotword_corrections(text: str, hotwords: Sequence[str]) -> str:
     """
     if not text or not hotwords:
         return text
-    ordered = sorted((h for h in hotwords if h), key=len, reverse=True)
+    ordered = sorted((word for word in hotwords if word), key=len, reverse=True)
     if not ordered:
         return text
     out = text
     for term in ordered:
-        pattern = _term_pattern(term)
-        out = pattern.sub(lambda _m, rep=term: rep, out)
+        pattern = term_pattern(term)
+        out = pattern.sub(lambda match, rep=term: rep, out)
     return out
 
 
 def format_hotwords_prompt_suffix(hotwords: Sequence[str]) -> str:
     """Format saved custom dictionary terms for LLM cleanup/amend prompts."""
-    cleaned = [h.strip() for h in hotwords if h and h.strip()]
+    cleaned = [word.strip() for word in hotwords if word and word.strip()]
     if not cleaned:
         return ""
     return DICTIONARY_PROMPT_SUFFIX + ", ".join(cleaned)

@@ -24,7 +24,7 @@ from vocalance.app.utils.llm_dep_check import llm_deps_available
 class TabButton(QPushButton):
     """Styled pill-shaped tab button for horizontal menu navigation."""
 
-    def __init__(self, text: str, parent: Optional[QWidget] = None):
+    def __init__(self, text: str, parent: Optional[QWidget] = None) -> None:
         super().__init__(text, parent)
         self.chosen = False
         self.setMinimumHeight(32)
@@ -83,7 +83,7 @@ class QtPromptsSubView(QWidget):
     This is the original prompts management functionality extracted as a sub-view.
     """
 
-    def __init__(self, parent: Optional[QWidget] = None):
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
         """Initialize prompts sub-view."""
         super().__init__(parent)
 
@@ -95,7 +95,7 @@ class QtPromptsSubView(QWidget):
 
         self.setup_ui()
 
-    def set_controller(self, controller) -> None:
+    def set_controller(self, controller: Any) -> None:
         self.controller = controller
 
         self.controller.prompts_loaded.connect(self.on_prompts_loaded)
@@ -193,7 +193,7 @@ class QtPromptsSubView(QWidget):
         self.prompts_list_layout.addStretch()
 
     @staticmethod
-    def _prompt_steps_for_display(prompt_data: Dict[str, Any]) -> List[str]:
+    def prompt_steps_for_display(prompt_data: Dict[str, Any]) -> List[str]:
         steps = prompt_data.get("steps")
         if isinstance(steps, list):
             cleaned = [str(step).strip() for step in steps if str(step).strip()]
@@ -232,7 +232,7 @@ class QtPromptsSubView(QWidget):
         name_label = SmallLabel(prompt_data.get("name", "Unnamed"), color=theme.config.text.medium)
         text_col.addWidget(name_label)
 
-        steps = self._prompt_steps_for_display(prompt_data)
+        steps = self.prompt_steps_for_display(prompt_data)
         step_count = len(steps) if steps else 1
         step_text = "1 step" if step_count == 1 else f"{step_count} steps"
         step_count_label = SmallLabel(step_text, color=theme.config.text.medium)
@@ -322,12 +322,12 @@ class QtDictationView(QWidget):
     - Real-time updates from controllers
     """
 
-    def __init__(self, parent: Optional[QWidget] = None):
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
         """Initialize dictation view."""
         super().__init__(parent)
 
         self.logger = logging.getLogger(self.__class__.__name__)
-        self._llm_enabled = llm_deps_available()
+        self.llm_enabled = llm_deps_available()
         self.dictation_controller = None
         self.alias_controller = None
         self.hotword_controller = None
@@ -336,18 +336,18 @@ class QtDictationView(QWidget):
         self.setup_main_ui()
         self.logger.debug("QtDictationView initialized")
 
-    def set_controller(self, controller) -> None:
+    def set_controller(self, controller: Any) -> None:
         """Set the dictation controller and connect to prompts sub-view."""
         self.dictation_controller = controller
         if self.prompts_sub_view is not None:
             self.prompts_sub_view.set_controller(controller)
 
-    def set_alias_controller(self, controller) -> None:
+    def set_alias_controller(self, controller: Any) -> None:
         """Set the alias controller and connect to aliases sub-view."""
         self.alias_controller = controller
         self.aliases_sub_view.set_controller(controller)
 
-    def set_hotword_controller(self, controller) -> None:
+    def set_hotword_controller(self, controller: Any) -> None:
         """Set the hotword controller and connect to the hot words sub-view."""
         self.hotword_controller = controller
         self.hotwords_sub_view.set_controller(controller)
@@ -357,7 +357,7 @@ class QtDictationView(QWidget):
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(0)
 
-        self.prompts_sub_view: Optional[QtPromptsSubView] = QtPromptsSubView() if self._llm_enabled else None
+        self.prompts_sub_view: Optional[QtPromptsSubView] = QtPromptsSubView() if self.llm_enabled else None
         self.aliases_sub_view = QtDictationAliasSubView()
         self.hotwords_sub_view = QtHotwordSubView()
 
@@ -372,7 +372,7 @@ class QtDictationView(QWidget):
             self.stacked_widget.addWidget(self.prompts_sub_view)
         self.stacked_widget.addWidget(self.aliases_sub_view)
         self.stacked_widget.addWidget(self.hotwords_sub_view)
-        self.select_tab("Prompts" if self._llm_enabled else "Aliases")
+        self.select_tab("Prompts" if self.llm_enabled else "Aliases")
 
     def setup_tab_menu(self) -> None:
         wrapper = TransparentBox(layout="horizontal", spacing=0)
@@ -394,7 +394,7 @@ class QtDictationView(QWidget):
         outer_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         tab_names = ["Aliases", "Hot Words"]
-        if self._llm_enabled:
+        if self.llm_enabled:
             tab_names.insert(0, "Prompts")
         for tab_name in tab_names:
             btn = TabButton(tab_name)

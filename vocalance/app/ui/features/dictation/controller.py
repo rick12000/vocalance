@@ -18,6 +18,15 @@ from vocalance.app.events.dictation_events import (
 )
 from vocalance.app.ui.controls.qt_base_controller import QtBaseController
 
+EMPTY_PROMPT_TEXT = ""
+
+
+def normalize_prompt_steps(fallback_text: str, steps: Optional[List[str]]) -> List[str]:
+    cleaned = [step.strip() for step in (steps or []) if step and step.strip()]
+    if not cleaned and fallback_text.strip():
+        return [fallback_text.strip()]
+    return cleaned
+
 
 class QtDictationController(QtBaseController):
     prompts_loaded = Signal(list)
@@ -77,13 +86,11 @@ class QtDictationController(QtBaseController):
     def on_llm_failed(self, failed: LLMProcessingFailedEvent) -> None:
         self.llm_processing_failed.emit(failed.error_message, failed.original_text)
 
-    def add_prompt(self, name: str, prompt_text: str = "", steps: Optional[List[str]] = None) -> bool:
+    def add_prompt(self, name: str, prompt_text: str = EMPTY_PROMPT_TEXT, steps: Optional[List[str]] = None) -> bool:
         if not name.strip():
             self.notify_status("Please enter an instruction name.", True)
             return False
-        normalized_steps = [s.strip() for s in (steps or []) if s and s.strip()]
-        if not normalized_steps and prompt_text.strip():
-            normalized_steps = [prompt_text.strip()]
+        normalized_steps = normalize_prompt_steps(prompt_text, steps)
         if not normalized_steps:
             self.notify_status("Please enter at least one prompt step.", True)
             return False
@@ -95,17 +102,17 @@ class QtDictationController(QtBaseController):
         self.prompt_ui("select", prompt_id=prompt_id)
         self.notify_status("Prompt selection updated.")
 
-    def _find_prompt_data(self, prompt_id: str) -> Optional[Dict[str, Any]]:
-        return next((p for p in self.prompts if p.get("id") == prompt_id), None)
+    def find_prompt_data(self, prompt_id: str) -> Optional[Dict[str, Any]]:
+        return next((prompt for prompt in self.prompts if prompt.get("id") == prompt_id), None)
 
     def is_protected_prompt(self, prompt_id: str) -> bool:
-        prompt = self._find_prompt_data(prompt_id)
+        prompt = self.find_prompt_data(prompt_id)
         if prompt is None:
             return False
         return bool(prompt.get("is_default", False)) or bool(prompt.get("system_key"))
 
     def delete_prompt(self, prompt_id: str) -> bool:
-        prompt = self._find_prompt_data(prompt_id)
+        prompt = self.find_prompt_data(prompt_id)
         if prompt is not None and self.is_protected_prompt(prompt_id):
             self.notify_status("This prompt cannot be deleted.", True)
             return False
@@ -114,17 +121,15 @@ class QtDictationController(QtBaseController):
         self.notify_status(f"Deleted prompt: {prompt_name}")
         return True
 
-    def edit_prompt(self, prompt_id: str, name: str, text: str = "", steps: Optional[List[str]] = None) -> bool:
+    def edit_prompt(self, prompt_id: str, name: str, text: str = EMPTY_PROMPT_TEXT, steps: Optional[List[str]] = None) -> bool:
         if not name.strip():
             self.notify_status("Please enter an instruction name.", True)
             return False
-        normalized_steps = [s.strip() for s in (steps or []) if s and s.strip()]
-        if not normalized_steps and text.strip():
-            normalized_steps = [text.strip()]
+        normalized_steps = normalize_prompt_steps(text, steps)
         if not normalized_steps:
             self.notify_status("Please enter at least one prompt step.", True)
             return False
-        prompt = self._find_prompt_data(prompt_id)
+        prompt = self.find_prompt_data(prompt_id)
         if prompt is not None and prompt.get("is_default", False):
             self.notify_status("The default instruction cannot be edited.", True)
             return False

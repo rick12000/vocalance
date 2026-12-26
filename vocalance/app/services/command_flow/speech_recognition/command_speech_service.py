@@ -49,11 +49,12 @@ WORK_QUEUE_MAXSIZE = 256
 MIN_PARTIAL_STABILITY_COUNT = 2
 HIGHWAY_AGREEMENT_MIN_CONFIDENCE = 0.45
 MS_PER_SECOND = 1000.0
+DEFAULT_SEGMENT_TIMESTAMP = 0.0
 GRID_CONTROL_PHRASES: frozenset[str] = frozenset({"escape", "click", "right click", "pause", "resume", "go", "hover", "move"})
 GRID_HOMOPHONE_WORDS: frozenset[str] = frozenset(HOMOPHONES.keys())
 
 StreamChunkItem = tuple[str, bytes, bool, Optional[int]]
-SegmentReadyItem = tuple[str, bytes, int, int]
+SegmentReadyItem = tuple[str, bytes, int, int, float, float]
 WorkItem = Union[StreamChunkItem, SegmentReadyItem]
 
 
@@ -498,8 +499,8 @@ class CommandSpeechService(Service):
         audio_bytes: bytes,
         sample_rate: int,
         utterance_id: int,
-        start_ts: float = 0.0,
-        end_ts: float = 0.0,
+        start_ts: float = DEFAULT_SEGMENT_TIMESTAMP,
+        end_ts: float = DEFAULT_SEGMENT_TIMESTAMP,
     ) -> None:
         if (utterance_id > 0 and utterance_id == self.last_dispatched_utterance_id) or not audio_bytes:
             return
