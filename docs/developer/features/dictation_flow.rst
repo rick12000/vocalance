@@ -5,8 +5,8 @@ Dictation Flow
 
 The command flow described in :doc:`command_flow` handles short, discrete
 inputs. Dictation is the other consumer of ``AudioChunkCapturedEvent``: a
-long-running session that transcribes continuous speech, optionally rewrites
-it with a local language model, and types the result. Sessions can last
+long-running session that transcribes continuous speech locally, optionally
+rewrites it with a local language model, and types the result. Sessions can last
 anywhere from a few seconds to several minutes.
 
 The Session Model
@@ -14,31 +14,31 @@ The Session Model
 
 The key design choice is that dictation uses **two separate recognizers running
 in parallel**. One produces the dictated prose; the other watches for control
-words (stop trigger, formatting modifiers). The outputs of both feed into a
-single coordinator that decides what to do with them.
+words (stop trigger, pause trigger, and formatting modifiers). The outputs of
+both feed into a single coordinator that decides what to do with them.
 
 This separation exists because the two recognition tasks have opposite
-requirements. Dictation requires a model that handles continuous natural speech,
-manages its own phrase boundaries, and produces a stream of progressively refined
-partial results. Command recognition requires a model that is fast, deterministic,
-and precise on a small vocabulary of exact phrases. No single speech model is
-optimally suited to both; using two specialised ones is simpler than compromising
-with a single general one.
+requirements. Dictation requires a high-accuracy model that handles continuous
+natural speech with built-in punctuation and casing. Command recognition
+requires a model that is fast, deterministic, and precise on a small
+vocabulary of exact phrases. No single speech model is optimally suited to both;
+using two specialised ones is simpler than compromising with a single general
+one.
 
 .. mermaid::
 
    flowchart LR
        Cmd[DictationCommandParsedEvent] --> Coord[DictationCoordinator]
        subgraph Audio["Audio routing"]
-           Chunks[AudioChunkCapturedEvent] --> Seg[CommandSegmenterService]
-           Seg -->|SegmentedAudioChunkEvent| Coord
+           Chunks[AudioChunkCapturedEvent] --> Buf[SessionAudioBuffer]
+           Chunks --> Seg[CommandSegmenterService]
            Seg -->|utterance clips| CSpeech[CommandSpeechService<br/>Vosk side channel]
        end
        subgraph Recognition["Recognition"]
-           Moon[MoonshineEngine<br/>streaming dictation]
-           Coord --> Moon
-           Moon -->|partials and finals| Coord
-           CSpeech -->|UtteranceRecognizedEvent| Coord
+           Buf -->|pause-sealed chunks| Pre[BackgroundChunkPredecoder]
+           Pre --> PK[ParakeetEngine<br/>offline CPU ONNX]
+           Coord --> Buf
+           CSpeech -->|DictationControlEvent| Coord
        end
        subgraph Output["Output"]
            Coord --> LLM[LLMService<br/>Smart / Amend]
@@ -46,81 +46,59 @@ with a single general one.
            LLM --> Type
        end
 
-``DictationCoordinator`` is the central hub. It receives the start command from
-the parser, feeds audio to the Moonshine streaming engine, monitors the Vosk
-side channel, and applies all text transformations before typing the final result.
+``DictationCoordinator`` is the central hub. It buffers captured PCM audio in
+``SessionAudioBuffer``, seals long completed segments at quiet pauses for
+incremental background decoding via ``ParakeetEngine``, excises spoken control
+words from the live tail using Vosk timestamps, and applies post-processing and
+hotword corrections before typing the final result.
 
-The Speech Engine: Moonshine
------------------------------
+The Speech Engine: Parakeet TDT 0.6B v2
+----------------------------------------
 
-The primary recognizer for dictation is **Moonshine**, an offline speech-to-text
-model optimised for streaming inference on consumer hardware. Unlike the Vosk
-model used for commands — which waits for a complete audio clip — Moonshine
-receives a continuous stream of PCM samples and produces results in two forms:
+The primary recognizer for dictation is **NVIDIA Parakeet TDT 0.6B v2**
+(``int8`` quantized ONNX, English-only, CC-BY-4.0), executed locally on CPU via
+``sherpa-onnx`` (``OfflineRecognizer.from_transducer``,
+``model_type="nemo_transducer"``, ``provider="cpu"``). No GPU is required and
+no audio or text ever leaves the machine.
 
-- **Partials**: the engine's current best guess for the phrase it is hearing,
-  updated frequently as more audio arrives. A partial can change character
-  by character as the user speaks.
-- **Finals**: a phrase the engine has decided is complete, typically bounded by
-  a natural pause in speech. Once a phrase is finalised, Moonshine moves on
-  and the text is fixed.
+To keep stop-time latency low and memory usage flat on multi-minute sessions:
 
-The application enqueues each audio chunk into the Moonshine session via
-``MoonshineStreamSession.add_audio_pcm16``. The call is non-blocking; a
-dedicated worker thread inside the session drains the queue in batches and
-runs the native ``add_audio_to_stream`` and ``update_transcription`` calls.
-This off-load matters because a continuously-spoken segment causes the native
-streaming decoder to re-decode from scratch on every partial refresh — the
-cost grows with segment duration, and on weaker hardware a single refresh on a
-long segment can stall for hundreds of milliseconds. With the worker thread
-the asyncio loop, the popup, and the modifier suppression timer all remain
-responsive regardless of how long a refresh takes.
-
-Segment boundaries are owned entirely by the Moonshine native VAD. The library
-breaks audio into lines at natural pauses (configurable via ``vad_threshold``
-and ``vad_window_duration`` in ``MoonshineStreamingConfig``) and force-closes
-any line that grows past ``vad_max_segment_duration``, which puts a hard
-ceiling on per-refresh decoder cost without relying on any Python-side
-rotation. The streaming session therefore feeds audio into a single long-lived
-native stream for the duration of the dictation; running the C VAD as the only
-segmenter avoids races that would otherwise split a single utterance across two
-streams and produce duplicated or missing words at the boundary. All tunable
-parameters (thresholds, window durations, segment caps, look-behind, etc.) are
-exposed in ``MoonshineStreamingConfig`` with documented defaults and ranges.
-
-When the session is stopped, the worker drains all queued chunks into the
-native stream. ``MoonshineStreamSession.stop`` then deactivates the native VAD
-directly via the C API, issues a forced ``update_transcription`` to capture any
-tail audio, and finally closes the stream. This order is deliberate: the Python
-``Stream.stop()`` wrapper calls ``update_transcription`` a second time
-internally, which would re-emit ``LineCompleted`` for every already-finalized
-segment and produce duplicate output. Bypassing the wrapper and calling the C
-stop primitive directly avoids that second emission entirely.
+- Audio is captured at 16 kHz mono ``int16`` into ``SessionAudioBuffer``.
+- A **live-tail safety guard** (default ``2.5 s``) stays unsealed at the head
+  of the buffer so spoken stop, pause, and modifier triggers can always be
+  excised by timestamp before their audio ever reaches the ASR model.
+- Once at least ``min_chunk_seconds`` (default ``15.0 s``) sits strictly behind
+  that guard, ``SessionAudioBuffer.pop_ready_span`` looks for a clear sustained
+  quiet pause (default ``>= 350 ms``) and seals the prefix at the midpoint of
+  that pause — never mid-word, with zero overlap or gap.
+- If the user speaks continuously past ``max_segment_seconds`` (default
+  ``30.0 s``) without a sustained pause, it falls back to the quietest
+  ``100 ms`` window inside the trailing ``4.0 s`` so chunk sizes and latency
+  stay strictly bounded.
+- Sealed chunks are handed to ``BackgroundChunkPredecoder``, a single daemon
+  worker thread (``parakeet-predecode``) that decodes chunks sequentially on
+  CPU and immediately frees each chunk's PCM samples after decoding.
+- On stop, the worker finishes any in-flight chunk and ``ParakeetEngine``
+  decodes only the short unsealed tail, then merges contiguous segments by
+  modifier ``group_id``.
 
 Keeping Control Words Out of Dictation
 ----------------------------------------
 
-Vosk can only recognise a control word after it has been spoken, so audio is
-not sent to the dictation engine until Vosk has ruled on it.
+While recording, ``CommandSegmenterService`` emits utterance clips with
+``(start_ts, end_ts)`` timestamps to ``CommandSpeechService``. When Vosk
+recognizes a standalone stop, pause, or modifier trigger, it emits a
+``DictationControlEvent`` carrying those timestamps (only when the clip
+duration is plausibly a standalone trigger rather than merged prior speech):
 
-- ``CommandSegmenterService`` republishes every chunk as a
-  ``SegmentedAudioChunkEvent`` that marks utterance boundaries.
-- ``DictationControlGate`` holds each utterance until the matching
-  ``UtteranceRecognizedEvent`` arrives. That event carries Vosk's words and
-  their times.
-- Control words are cut out of the held audio and become actions. Only the
-  remaining speech is released, in spoken order.
+- **Stop** calls ``truncate_from(start_ts)`` on ``SessionAudioBuffer`` to drop
+  the stop word and anything after it.
+- **Pause** calls ``excise_time_range(start_ts, end_ts)``.
+- **Modifier toggle** calls ``excise_time_range(..., marker_at_cut=...)``,
+  removing the modifier word and inserting an exact span boundary at the cut.
 
-The dictation engine therefore never hears a stop, pause or modifier word, and
-no text filtering is needed afterwards. Words such as "green" or "type" survive
-when they are part of ordinary dictation. Audio spoken before a session starts,
-including the start word, is discarded.
-
-The cost is latency: live text appears once each phrase ends, which is at a
-short pause or at the segmenter's maximum clip length.
-
-The stop and pause words must be said on their own. Modifier words are matched
-anywhere in an utterance.
+``strip_control_words`` remains as a lightweight fallback filter for any edge
+case where a trigger clip merged with adjacent speech.
 
 Session Modes and the State Machine
 =====================================
@@ -129,14 +107,8 @@ Session Modes
 --------------
 
 A **mode** is fixed when the session starts and cannot change during the session.
-All six modes share the same audio routing and the same modifier and alias
-system; they differ only in what happens to the recognised text during and after
-the session.
-
-The fundamental split is between **immediate** modes (Standard and Type), which
-type each finalised Moonshine phrase as soon as it is committed, and **buffered**
-modes (Visual, Hidden, Smart, Amend), which hold the text in a popup buffer and
-act on the complete transcript when the session stops.
+All four active dictation modes buffer audio, pre-decode paused chunks in the
+background, and deliver one finished batch output when the session stops.
 
 .. list-table::
    :widths: 15 85
@@ -145,276 +117,73 @@ act on the complete transcript when the session stops.
 
    * - Mode
      - Behaviour
-   * - Standard
-     - Type each Moonshine final immediately as it is committed. The user
-       sees text appearing word-by-word as they speak.
-   * - Type
-     - Identical to Standard with one addition: a configurable silence timer.
-       If no Moonshine final arrives within the timeout, the session stops
-       automatically. Useful for dictating into fields where a stop command
-       would be disruptive.
-   * - Visual
-     - Buffer all finals in the popup. Display streaming partials as live
-       preview text. On stop: type the complete buffer as a single block.
    * - Hidden
-     - Same as Visual but partials and finals are not shown in the popup —
-       the user cannot see what was captured until it is typed on stop.
+     - Record and pre-decode silently. On stop: decode the remaining tail,
+       apply post-processing and hotword corrections, and type the complete
+       transcript once.
+   * - Type
+     - Same batch delivery as Hidden without a trailing space, plus an
+       audio-energy silence watcher (``TypeSilenceTracker``) that auto-stops
+       after the configured silence timeout. Initial modifiers default to
+       ``strip`` and ``diminish``.
    * - Smart
-     - Same as Visual but on stop: pass the buffer to the local LLM for
-       rewriting before typing. The LLM can fix grammar, change tone, or
-       apply any transformation defined by the user's rewrite prompt.
+     - On stop: pass the finished transcript (plus active hotwords) to the
+       local LLM for rewriting before typing.
    * - Amend
-     - Same as Smart with a different input: instead of the session
-       transcript, the LLM receives the user's *currently selected text* as
-       the text to rewrite. The spoken dictation becomes the rewrite
-       instruction (e.g. "make this more formal").
+     - Same as Smart with a different input: the user's *currently selected
+       text* is passed to the LLM as input, and the spoken dictation becomes
+       the rewrite instruction.
 
 The State Machine
 ------------------
 
-The coordinator tracks three active states plus ``SHUTTING_DOWN``.
-
 .. mermaid::
 
    flowchart LR
-       Idle[IDLE] -->|start command, any mode| Rec[RECORDING<br/>Moonshine active]
-       Rec -->|stop — Standard, Type, Visual, Hidden| Idle
-       Rec -->|stop — Smart or Amend| Proc[PROCESSING_LLM<br/>LLM rewriting]
-       Proc -->|LLM done| Idle
+       Idle[IDLE] -->|start command| Rec[RECORDING]
+       Rec -->|pause| Paused[PAUSED]
+       Paused -->|unpause| Rec
+       Rec -->|stop| Trans[TRANSCRIBING]
+       Paused -->|stop| Trans
+       Trans -->|Hidden / Type| Idle
+       Trans -->|Smart / Amend| Proc[PROCESSING_LLM]
+       Proc -->|LLM done / fail| Idle
 
-State transitions are validated against an explicit table. Any invalid
-transition raises immediately, which lets the rest of the coordinator rely on
-invariants ("at most one active session", "no LLM run while recording") without
-defensive checks:
-
-.. code-block:: python
-
-   VALID_DICTATION_STATE_TRANSITIONS = {
-       DictationState.IDLE: frozenset({
-           DictationState.RECORDING, DictationState.SHUTTING_DOWN
-       }),
-       DictationState.RECORDING: frozenset({
-           DictationState.PROCESSING_LLM,
-           DictationState.IDLE,
-           DictationState.SHUTTING_DOWN,
-       }),
-       DictationState.PROCESSING_LLM: frozenset({
-           DictationState.IDLE, DictationState.SHUTTING_DOWN
-       }),
-       DictationState.SHUTTING_DOWN: frozenset(),
-   }
-
-Audio Routing
-==============
-
-Routing to Moonshine
----------------------
-
-The coordinator subscribes to ``AudioChunkCapturedEvent`` and forwards each
-chunk to the Moonshine streaming engine while a session is in the ``RECORDING``
-state:
-
-.. code-block:: python
-
-   self.subscribe(AudioChunkCapturedEvent, self._handle_audio_chunk)
-
-   def _handle_audio_chunk(self, event):
-       self.feed_moonshine_audio_chunk(event.pcm_bytes, event.sample_rate)
-
-The forward is unconditional at the coordinator level. The inner Moonshine
-controller checks the session state and drops chunks when no session is active,
-so the coordinator does not need to gate on state here.
-
-Moonshine surfaces its output through two callbacks registered per stream:
-
-- ``on_partial(text)`` — called frequently while the user is mid-phrase. The
-  text is Moonshine's current best transcription and may change on every call.
-  In buffered modes (Visual, Smart, Amend, Hidden) this drives the live preview
-  text in the popup.
-- ``on_final(text)`` — called when Moonshine commits a phrase. In Standard and
-  Type modes, this text is typed immediately via ``KeyboardInputService``. In
-  buffered modes, it is appended to the session buffer.
+State transitions are validated against ``VALID_DICTATION_STATE_TRANSITIONS``
+in ``dictation_coordinator.py``. Invalid transitions raise immediately.
 
 Text Shaping
 =============
 
-Between Moonshine committing a final phrase and that phrase reaching the output,
-two transformations can be applied: modifiers reformat the text, and aliases
-substitute known trigger phrases with stored expansions.
+After decoding, spans sharing the same modifier ``group_id`` are joined with
+``join_transcript_segments`` and rendered in spoken order through
+``render_spans``:
 
-Modifiers
-----------
-
-A **modifier** formats the speech between the word that switches it on and the
-same word said again. Speaking a different modifier in the same exclusion group
-replaces the active one.
-
-Modifiers belong to two independent exclusion groups:
-
-.. list-table::
-   :widths: 25 75
-   :header-rows: 1
-   :class: uniform-rows
-
-   * - Group
-     - Members
-   * - Casing
-     - ``upper``, ``capitals``, ``camel``, ``snake``, ``kebab``, ``diminish``
-   * - Punctuation
-     - ``spelling``, ``strip``
-
-Within a group, at most one modifier can be active at a time. Activating a new
-casing modifier deactivates any previous casing modifier. The two groups are
-independent — a session can simultaneously be in ``snake`` casing and
-``spelling`` punctuation mode.
-
-Each toggle starts a new span in ``SpanTranscript``. Silence is inserted into
-the dictation stream at that point, and token timestamps assign every word to
-the span it was spoken in. The stream is not restarted, so the engine keeps its
-context for punctuation and capitalisation.
-
-A modifier is applied to its whole span at once, so identifiers and spoken
-symbols are not broken where the engine happens to commit words. The popup shows
-a modified span as provisional text until the span closes.
-
-Aliases
---------
-
-An **alias** is a short trigger phrase that expands to a longer stored text
-block. For example, ``insert address`` might expand to a full postal address.
-Aliases are configured in the Dictation tab and handled by ``DictationAliasService``
-(``vocalance/app/services/dictation_flow/dictation_alias_service.py``).
-
-Substitution runs as a two-pass process to interact correctly with active
-modifiers. Without the two-pass approach, a modifier like ``snake_case`` would
-also apply to the *contents* of the alias body, which is almost never what the
-user wants.
-
-1. The alias trigger phrase in the text is replaced with a unique placeholder.
-2. Modifier post-processing runs on the surrounding text, including the
-   placeholder. The placeholder itself is immune to casing transformation.
-3. The placeholder is replaced with the alias body verbatim.
-
-Stopping a Session
-===================
-
-A session can end in three ways:
-
-1. **Stop trigger.** The user speaks the stop phrase. While recording, the
-   control gate acts on it; while paused, it arrives as ``DictationStopCommand``
-   via the parser.
-2. **Type-mode timeout.** In Type mode only: a background timer monitors the
-   timestamp of the last Moonshine final. If the silence gap exceeds the
-   configured threshold, the timer calls ``stop_session`` directly.
-3. **Application shutdown.** ``DictationCoordinator.shutdown`` drives any
-   in-flight session to completion before releasing resources.
-
-In all three cases, ``stop_session`` branches on the session's mode:
-
-.. mermaid::
-
-   flowchart TD
-       Stop[stop_session] --> Halt[Halt Moonshine, collect buffer]
-       Halt --> Mode{Mode?}
-       Mode -->|Standard / Type| End1[Set IDLE, exit popup]
-       Mode -->|Visual| End2[Type buffer, exit popup]
-       Mode -->|Hidden| End3[Type buffer, no popup shown]
-       Mode -->|Smart / Amend| Proc[Set PROCESSING_LLM<br/>publish LLMProcessingStartedEvent]
-
-Smart and Amend do not invoke the LLM inline at this point. They publish
-``LLMProcessingStartedEvent`` and suspend, waiting for the popup to confirm that
-its UI transition is complete before the first token arrives.
+- **Casing modifiers** (``upper``, ``capitals``, ``camel``, ``snake``,
+  ``kebab``, ``diminish``) and **punctuation modifiers** (``spelling``,
+  ``strip``) are mutually exclusive within their group and applied per span.
+- **Aliases** run via a two-pass placeholder substitution inside
+  ``DictationSegmentPipeline`` so modifier casing never mutates an alias body.
+- **Control-word fallback stripping** (``strip_control_words``) cleans up any
+  un-excised trigger artifacts and collapses mismatched duplicate trailing
+  punctuation.
+- **Hotword corrections** (``HotwordService.apply_corrections``) run across
+  all modes, and hotwords are also appended to LLM prompts in Smart and Amend
+  modes.
 
 LLM Rewriting
 ==============
 
-Smart and Amend pass the session buffer to ``LLMService`` (which wraps
-``llama-cpp-python``) for rewriting. The rewritten text replaces the popup
-content as it streams in token by token, and is typed as a single block when
-generation completes.
-
-The coordination problem is timing: the popup must complete its UI swap (from
-transcript view to token-stream view) *before* the first token arrives.
-Publishing tokens to a popup that is still mid-transition causes tokens to
-render in the wrong widget. The coordinator solves this with an explicit
-readiness exchange on the bus.
-
-.. mermaid::
-
-   flowchart LR
-       Coord[DictationCoordinator]
-       Popup[Dictation popup]
-       LLM[LLMService]
-       App[Focused app]
-
-       Coord -->|1. LLMProcessingStartedEvent| Popup
-       Popup -->|2. complete UI swap<br/>LLMProcessingReadyEvent| Coord
-       Coord -->|3. start streaming inference| LLM
-       LLM -.->|4. LLMPartialTokenEvent<br/>per token| Popup
-       LLM -->|5. LLMProcessingCompletedEvent| Coord
-       Coord -->|6. type complete text| App
-
-Steps in detail:
-
-1. The coordinator publishes ``LLMProcessingStartedEvent`` and suspends on the
-   bus, awaiting the popup's reply.
-2. The popup receives the event, swaps to token-stream view, and publishes
-   ``LLMProcessingReadyEvent``.
-3. The coordinator resumes and calls ``LLMService`` to begin streaming
-   inference. The LLM receives the session buffer as input (Smart) or the
-   selection as input plus the spoken text as instructions (Amend).
-4. As the model generates tokens, ``LLMService`` publishes
-   ``LLMPartialTokenEvent`` for each one. These go directly from the LLM
-   service to the popup — the coordinator is not in this path.
-5. When generation completes, ``LLMService`` publishes
-   ``LLMProcessingCompletedEvent`` with the full rewritten text.
-6. The coordinator receives the completed event and types the full text as a
-   single block into the focused application via ``KeyboardInputService``.
-
-The coordinator never addresses the popup directly. It publishes an event and
-awaits a reply on the bus. This means the popup is entirely optional — the
-coordinator would function identically with no popup present, typing the result
-after generation finishes.
-
-**Amend vs Smart.** Before step 1, Amend performs one extra action: it copies
-the user's currently selected text (the text to rewrite), stashes it, and passes
-it to the LLM alongside the dictated instructions. The ``LLMService`` receives
-both pieces and formulates the rewrite accordingly. From step 1 onward, the flow
-is identical to Smart.
+Smart and Amend pass the finalized transcript to ``LLMService`` (local
+``llama-cpp-python`` or an explicit loopback-only OpenAI-compatible endpoint).
+The coordinator publishes ``LLMProcessingStartedEvent``, waits for the popup's
+``LLMProcessingReadyEvent``, streams tokens via ``LLMPartialTokenEvent``, and
+types the completed result on ``LLMProcessingCompletedEvent``.
 
 The Popup as a State Mirror
 ============================
 
-The dictation popup owns no state. Everything it displays is a reflection of
-events the coordinator publishes. The popup's controllers subscribe and re-render
-on each event; there are no direct method calls between the coordinator and the
-popup in either direction.
-
-.. list-table::
-   :widths: 45 55
-   :header-rows: 1
-   :class: uniform-rows
-
-   * - Event
-     - Popup reaction
-   * - ``DictationStatusChangedEvent``
-     - Show or hide the popup; display the active mode label.
-   * - ``DictationModifierStateChangedEvent``
-     - Update the active modifier indicator.
-   * - ``PartialDictationTextEvent``
-     - Replace the live preview text.
-   * - ``FinalDictationTextEvent``
-     - Append a committed line to the transcript.
-   * - ``LLMProcessingStartedEvent``
-     - Begin the UI swap to token-stream view.
-   * - ``LLMPartialTokenEvent``
-     - Append the new token to the streaming display.
-   * - ``LLMProcessingCompletedEvent``
-     - Hide the popup.
-
-The coordinator could run without any popup present, and a different popup
-implementation could be substituted without changing a line of coordinator code.
-
-With both pipeline chapters covered, the next chapter — :doc:`user_interface` —
-describes how the Qt front end renders this back-end state and how the
-three-role architecture keeps views and services from coupling directly.
+The dictation popup owns no state. Its controllers subscribe to
+``DictationStatusChangedEvent``, ``DictationSessionEvent``,
+``DictationModifierStateChangedEvent``, ``LLMProcessingStartedEvent``,
+``LLMPartialTokenEvent``, and ``LLMProcessingCompletedEvent``.

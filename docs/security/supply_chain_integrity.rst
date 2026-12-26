@@ -161,3 +161,15 @@ Bundled Models
 
 The YAMNet sound classifier and Vosk speech recognition model are embedded
 directly in the release zip and are never downloaded separately (no need for external integrity validation).
+
+Dictation ASR Model
+===================
+
+The NVIDIA Parakeet TDT 0.6B v2 (int8 ONNX) dictation model is downloaded on
+first launch from Hugging Face (``csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8``)
+at a pinned commit revision using the same trusted-host redirect allowlist as
+LLM downloads. Every file is checked against its pinned SHA-256 digest in
+``ASR_MODEL_ARTIFACT`` (computed offline with
+``scripts/security/compute_asr_hashes.py``) before being moved into
+``vocalance/app/assets/asr/parakeet-tdt-0.6b-v2-int8/``. A mismatch deletes the
+staged file and raises ``IntegrityError``.

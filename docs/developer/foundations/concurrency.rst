@@ -57,7 +57,7 @@ The advantage is that multiple threads can genuinely run in parallel on separate
 CPU cores. Python's **Global Interpreter Lock** (GIL) limits this: the GIL
 allows only one thread to execute Python bytecode at a time. However, the GIL
 is released for blocking system calls (file I/O, network I/O) and for most
-C-extension calls. Every heavy model used in Vocalance — Vosk, YAMNet, Moonshine,
+C-extension calls. Every heavy model used in Vocalance — Vosk, YAMNet, Parakeet TDT,
 and the LLM — is a C extension that releases the GIL during inference. Threads
 running those models run in true parallel with the main Python thread.
 
@@ -159,16 +159,17 @@ run on the main thread and must be dispatched to a background thread.
      - Seconds to tens of seconds
      - Once at startup
 
-One notable absence from the table is **Moonshine streaming inference**.
-``MoonshineStreamSession.add_audio_pcm16`` is called on the main thread but is
-non-blocking: it only enqueues the PCM bytes onto a bounded thread-safe queue.
-A dedicated worker thread (``moonshine-feeder``) owned by the session drains
-the queue in batches and runs the native ``add_audio_to_stream`` and
-``update_transcription`` calls. The decoder cost of a refresh on a long live
-segment can scale super-linearly with the segment duration, so isolating it
-from the event loop is essential — the main thread is never blocked by
-inference even when a refresh takes hundreds of milliseconds on weaker
-hardware.
+One notable absence from the table is **Parakeet background chunk pre-decoding**.
+``DictationBatchASRController.feed_audio`` runs on the main thread and buffers
+incoming 16 kHz PCM in ``SessionAudioBuffer``. Once at least 15 s of audio sits
+strictly older than the 2.5 s live-tail guard (so spoken stop, pause, and
+modifier words can still be excised before decoding), a chunk ending at a clear
+sustained pause (or at the 30 s cap) is popped and submitted to a single
+dedicated daemon thread (``parakeet-predecode``) owned by
+``BackgroundChunkPredecoder``. Decoding runs sequentially on CPU with bounded
+threads (``clamp(cpu_count // 2, 2, 4)``), and each chunk's PCM buffer is freed
+immediately once decoded into text so RAM stays flat during multi-minute
+sessions. On stop, only the short unsealed tail remains to decode.
 
 The Thread Crossing Primitives
 ================================

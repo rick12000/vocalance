@@ -53,9 +53,13 @@ from vocalance.app.services.dictation_flow.postprocess.modifier_postprocess impo
 from vocalance.app.services.dictation_flow.postprocess.postprocess_pipeline import apply_dictation_postprocess
 from vocalance.app.services.dictation_flow.postprocess.segment_text import remove_formatting
 from vocalance.app.services.dictation_flow.span_transcript import Span, render_spans
-from vocalance.app.services.dictation_flow.speech_recognition.audio_chunker import AudioSpan, SessionAudioBuffer
+from vocalance.app.services.dictation_flow.speech_recognition.audio_chunker import (
+    AudioSpan,
+    SessionAudioBuffer,
+    join_transcript_segments,
+)
+from vocalance.app.services.dictation_flow.speech_recognition.background_predecoder import BackgroundChunkPredecoder
 from vocalance.app.services.dictation_flow.speech_recognition.parakeet_engine import ParakeetEngine
-from vocalance.app.services.dictation_flow.speech_recognition.punctuation_engine import PunctuationEngine
 from vocalance.app.services.dictation_flow.text_input_service import DictationTextInput
 from vocalance.app.services.dictation_flow.types import DictationMode, DictationSession, DictationState, LLMSession
 from vocalance.app.services.keyboard_input_service import KeyboardInputService
@@ -176,7 +180,9 @@ class TypeSilenceTracker:
 
 
 class DictationBatchASRController:
-    """Buffers session audio with exact modifier spans and batch-decodes via ``ParakeetEngine``."""
+    """Buffers session audio with exact modifier spans, proactively pre-decodes
+    paused chunks on a background worker, and batch-decodes the tail via ``ParakeetEngine``.
+    """
 
     def __init__(self, coordinator: DictationCoordinator) -> None:
         self.coordinator = coordinator
@@ -187,10 +193,33 @@ class DictationBatchASRController:
             speech_multiplier=parakeet_cfg.type_silence_speech_multiplier,
             silence_multiplier=parakeet_cfg.type_silence_silence_multiplier,
         )
+        self.predecoder = BackgroundChunkPredecoder(lambda: self.coordinator.asr_engine)
 
     def start_session(self, initial_modifiers: set[DictationModifierId]) -> None:
         self.buffer.reset(initial_modifiers)
         self.silence_tracker.reset()
+        self.predecoder.start_session()
+
+    def _seal_ready_chunks(self) -> None:
+        if self.coordinator.asr_engine is None:
+            return
+        cfg = self.coordinator.config.stt.parakeet
+        for _ in range(4):
+            ready = self.buffer.pop_ready_span(
+                min_chunk_seconds=cfg.min_chunk_seconds,
+                max_segment_seconds=cfg.max_segment_seconds,
+                pause_window_ms=cfg.background_pause_window_ms,
+                pause_rms_ratio=cfg.background_pause_rms_ratio,
+                pause_min_rms=cfg.background_pause_min_rms,
+                fallback_search_seconds=cfg.pause_search_seconds,
+                fallback_pause_window_ms=cfg.pause_window_ms,
+                fallback_energy_ratio=cfg.pause_energy_ratio,
+                live_tail_guard_seconds=cfg.live_tail_guard_seconds,
+                scan_interval_seconds=cfg.background_scan_interval_seconds,
+            )
+            if ready is None:
+                break
+            self.predecoder.submit(ready)
 
     def feed_audio(
         self,
@@ -202,6 +231,8 @@ class DictationBatchASRController:
         self.buffer.append_pcm16(audio_bytes, sample_rate, timestamp=timestamp)
         if track_silence:
             self.silence_tracker.feed_pcm16(audio_bytes)
+        if timestamp is not None:
+            self._seal_ready_chunks()
 
     def start_span(self, modifiers: set[DictationModifierId], explicit_modifiers: set[DictationModifierId]) -> None:
         self.buffer.start_span(modifiers, explicit_modifiers)
@@ -227,24 +258,62 @@ class DictationBatchASRController:
     def drain_spans(self) -> list[AudioSpan]:
         return self.buffer.drain_spans()
 
-    async def transcribe_spans(self, spans: list[AudioSpan]) -> str:
+    async def drain_predecoded(self) -> list[tuple[AudioSpan, str]]:
+        if not self.predecoder.has_pending_or_results():
+            return []
+        return await run_blocking(self.predecoder.drain_results, name="parakeet-predecode-drain")
+
+    def discard_predecoded(self) -> None:
+        self.predecoder.discard_session()
+
+    def render_span_pairs(self, decoded_pairs: list[tuple[AudioSpan, str]]) -> str:
+        """Merge contiguous chunks sharing the same modifier ``group_id`` and render spans."""
+        transcript_spans: list[Span] = []
+        last_group_id: Optional[int] = None
+        group_texts: list[str] = []
+        group_meta: Optional[AudioSpan] = None
+
+        def flush_group() -> None:
+            if group_meta is None or not group_texts:
+                return
+            joined = join_transcript_segments(group_texts)
+            if joined:
+                transcript_spans.append(
+                    Span(
+                        modifiers=set(group_meta.modifiers),
+                        explicit_modifiers=set(group_meta.explicit_modifiers),
+                        pieces=[joined],
+                    )
+                )
+
+        for audio_span, text in decoded_pairs:
+            if not text:
+                continue
+            if last_group_id is not None and audio_span.group_id != last_group_id:
+                flush_group()
+                group_texts = []
+            last_group_id = audio_span.group_id
+            group_meta = audio_span
+            group_texts.append(text)
+        flush_group()
+
+        return render_spans(transcript_spans, self.coordinator.segment_pipeline.prepare)
+
+    async def transcribe_span_pairs(self, spans: list[AudioSpan]) -> list[tuple[AudioSpan, str]]:
         engine = self.coordinator.asr_engine
         if not engine:
             logger.error("ParakeetEngine unavailable — cannot transcribe dictation")
-            return ""
+            return []
         if not spans:
-            return ""
-        decoded_pairs = await run_blocking(engine.transcribe_spans, spans, name="parakeet-transcribe")
-        transcript_spans = [
-            Span(
-                modifiers=set(audio_span.modifiers),
-                explicit_modifiers=set(audio_span.explicit_modifiers),
-                pieces=[text],
-            )
-            for audio_span, text in decoded_pairs
-            if text
-        ]
-        return render_spans(transcript_spans, self.coordinator.segment_pipeline.prepare)
+            return []
+        return await run_blocking(engine.transcribe_spans, spans, name="parakeet-transcribe")
+
+    async def transcribe_spans(self, spans: list[AudioSpan]) -> str:
+        decoded_pairs = await self.transcribe_span_pairs(spans)
+        return self.render_span_pairs(decoded_pairs)
+
+    def shutdown(self) -> None:
+        self.predecoder.shutdown()
 
 
 class DictationLlmRuntime:
@@ -350,7 +419,6 @@ class DictationCoordinator(Service):
         self.llm_processing_task: Optional[asyncio.Task] = None
 
         self.asr_engine: Optional[ParakeetEngine] = None
-        self.punctuation_engine: Optional[PunctuationEngine] = None
 
         self.text_service = DictationTextInput(config=config.dictation, input_service=input_service)
 
@@ -458,17 +526,6 @@ class DictationCoordinator(Service):
         except Exception:
             logger.exception("Failed to load ParakeetEngine")
             return False
-
-        if cfg.stt.parakeet.punctuation_mode == "text_model":
-
-            def load_punct() -> PunctuationEngine:
-                return PunctuationEngine(config=cfg)
-
-            try:
-                self.punctuation_engine = await run_blocking(load_punct, name="punct-load")
-            except Exception:
-                logger.exception("Failed to load PunctuationEngine; falling back to ASR punctuation")
-                self.punctuation_engine = None
 
         text_init_result = self.text_service.initialize()
 
@@ -628,8 +685,16 @@ class DictationCoordinator(Service):
     async def finalize_recording_session(self, session: DictationSession) -> None:
         await self.event_bus.publish(DictationSessionEvent(mode=str(session.mode), state="transcribing"))
         spans = self.asr.drain_spans()
+        predecoded = await self.asr.drain_predecoded()
+        with self.state_lock:
+            if self.current_state == DictationState.SHUTTING_DOWN:
+                return
         try:
-            raw_final = " ".join((await self.asr.transcribe_spans(spans)).split())
+            if predecoded:
+                tail_pairs = await self.asr.transcribe_span_pairs(spans)
+                raw_final = " ".join(self.asr.render_span_pairs(predecoded + tail_pairs).split())
+            else:
+                raw_final = " ".join((await self.asr.transcribe_spans(spans)).split())
         except Exception:
             logger.exception("Parakeet batch transcription failed")
             raw_final = ""
@@ -640,20 +705,6 @@ class DictationCoordinator(Service):
             self._terminal_triggers,
             strip_trailing_fragments=True,
         )
-        with self.state_lock:
-            active_mods = set(self.current_session.active_modifiers) if self.current_session else set(session.active_modifiers)
-        use_text_punct = (
-            self.punctuation_engine is not None
-            and self.config.stt.parakeet.punctuation_mode == "text_model"
-            and self.config.dictation.enable_dictation_formatting
-            and not (active_mods & {"strip", "diminish"})
-            and bool(stripped)
-        )
-        if use_text_punct and self.punctuation_engine is not None:
-            try:
-                stripped = await run_blocking(self.punctuation_engine.punctuate, stripped, name="punctuate")
-            except Exception:
-                logger.exception("PunctuationEngine failed; keeping ASR punctuation")
         final_text = self.hotword_service.apply_corrections(stripped)
 
         with self.state_lock:
@@ -892,6 +943,10 @@ class DictationCoordinator(Service):
 
         if has_active_session:
             self.asr.drain_spans()
+            self.asr.discard_predecoded()
+
+        # Stop background pre-decode worker before releasing ParakeetEngine.
+        self.asr.shutdown()
 
         self.text_service.shutdown()
         if self.llm_service is not None:
@@ -900,10 +955,6 @@ class DictationCoordinator(Service):
             await self.agentic_service.shutdown()
         await self.alias_service.shutdown()
         await self.hotword_service.shutdown()
-
-        if self.punctuation_engine is not None:
-            await self.punctuation_engine.shutdown()
-            self.punctuation_engine = None
 
         if self.asr_engine is not None:
             await self.asr_engine.shutdown()

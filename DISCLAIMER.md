@@ -56,7 +56,7 @@ Vocalance uses multiple AI and machine learning models. All AI processing runs *
 | Feature | AI Technology |
 |---|---|
 | Voice command recognition | Vosk (small English ASR model, bundled) |
-| Dictation (speech-to-text) | X-ASR streaming transducer via sherpa-onnx (model downloaded on first run) |
+| Dictation (speech-to-text) | NVIDIA Parakeet TDT 0.6B v2 (int8 ONNX) via sherpa-onnx (model downloaded on first run) |
 | Environmental sound recognition | YAMNet + k-NN classifier (bundled) |
 | Dictation post-processing / agentic | Large language model via llama-cpp-python (downloaded on first run) |
 
@@ -73,13 +73,13 @@ The following features do **not** use AI:
 
 Vocalance downloads AI model files on first launch only, to your local machine. **No user data, voice, or activity is ever uploaded.** The only outbound network activity Vocalance initiates is the download of these model files.
 
-### 6.1 X-ASR Dictation Model
+### 6.1 Parakeet TDT 0.6B v2 Dictation Model
 
 - **When:** Automatically on first launch if not already present.
-- **Runtime:** The `sherpa-onnx` Python package (pinned in `uv.lock`) loads ONNX transducer weights locally.
-- **Model weights:** Downloaded from [Hugging Face](https://huggingface.co/GilgameshWind/X-ASR-zh-en) (`GilgameshWind/X-ASR-zh-en`, revision pinned in application config).
-- **Stored at:** Under the Vocalance application data directory (ASR model cache managed by the app).
-- **License:** Governed by the X-ASR model repository and `sherpa-onnx` package licenses; see [NOTICES/PYPI_LICENSES/](NOTICES/PYPI_LICENSES/) and the model card on Hugging Face.
+- **Runtime:** The `sherpa-onnx` Python package (pinned in `uv.lock`) loads offline ONNX transducer weights locally on CPU.
+- **Model weights:** Downloaded from [Hugging Face](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8) (`csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8`, revision pinned in application config; SHA-256 verified per file after download). Derived from [NVIDIA parakeet-tdt-0.6b-v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2).
+- **Stored at:** Under `vocalance/app/assets/asr/parakeet-tdt-0.6b-v2-int8/`.
+- **License:** [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/legalcode) (model weights) and Apache 2.0 (`sherpa-onnx` runtime); see [NOTICES/NOTICE.txt](NOTICES/NOTICE.txt) and [NOTICES/PYPI_LICENSES/](NOTICES/PYPI_LICENSES/).
 
 ### 6.2 Language Model (LLM)
 
@@ -174,8 +174,8 @@ Key third-party components:
 | Component | Purpose | Licence |
 |---|---|---|
 | Vosk | Command speech recognition | Apache 2.0 |
-| sherpa-onnx | Dictation inference runtime (ONNX streaming ASR) | Apache 2.0 |
-| X-ASR (Hugging Face model) | Dictation transducer weights | Apache 2.0 |
+| sherpa-onnx | Dictation inference runtime (offline CPU ONNX ASR) | Apache 2.0 |
+| Parakeet TDT 0.6B v2 (int8 ONNX) | Dictation transducer weights (NVIDIA / csukuangfj) | CC BY 4.0 |
 | YAMNet (TensorFlow Hub) | Environmental sound classification | Apache 2.0 |
 | Qwen3.5 2B (GGUF) | Default LLM for dictation post-processing | Apache 2.0 |
 | Qwen3 4B Instruct 2507 (GGUF) | Optional LLM for dictation post-processing | Apache 2.0 |

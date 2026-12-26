@@ -121,6 +121,42 @@ class ParakeetConfig(BaseModel):
         le=2.0,
         description="Absorb a trailing remainder up to this length into the last chunk so short tails are not dropped.",
     )
+    min_chunk_seconds: float = Field(
+        default=15.0,
+        ge=5.0,
+        le=25.0,
+        description="Minimum audio length before proactively sealing and background-decoding a chunk at a pause.",
+    )
+    background_pause_window_ms: int = Field(
+        default=350,
+        ge=150,
+        le=1000,
+        description="Minimum sustained quiet pause duration in milliseconds required to proactively seal a chunk.",
+    )
+    background_pause_rms_ratio: float = Field(
+        default=0.15,
+        ge=0.05,
+        le=0.5,
+        description="A frame counts as quiet for background sealing when RMS <= max(min_rms, ratio * p90 speech RMS).",
+    )
+    background_pause_min_rms: float = Field(
+        default=0.008,
+        ge=0.001,
+        le=0.05,
+        description="Absolute RMS floor below which a frame is considered quiet for background chunk sealing.",
+    )
+    live_tail_guard_seconds: float = Field(
+        default=2.5,
+        ge=1.0,
+        le=6.0,
+        description="Unsealed safety tail kept in memory so spoken control words can be excised before decoding.",
+    )
+    background_scan_interval_seconds: float = Field(
+        default=0.5,
+        ge=0.1,
+        le=2.0,
+        description="How often (in new audio seconds) to scan for a sustained pause once past min_chunk_seconds.",
+    )
     min_audio_seconds: float = Field(
         default=0.15,
         ge=0.05,
@@ -130,14 +166,6 @@ class ParakeetConfig(BaseModel):
     normalize_gain: bool = Field(
         default=True,
         description="Normalize quiet audio chunks before inference (works around upstream sherpa-onnx #4024).",
-    )
-    punctuation_mode: Literal["asr", "text_model"] = Field(
-        default="text_model",
-        description=(
-            "Punctuation strategy: 'asr' keeps Parakeet's built-in acoustic punctuation; "
-            "'text_model' strips acoustic punctuation and runs the offline English punctuation/casing model "
-            "(immune to long pauses)."
-        ),
     )
     type_silence_speech_multiplier: float = Field(
         default=4.0,
@@ -718,35 +746,6 @@ def asr_model_artifact() -> ASRModelArtifact:
     return ASR_MODEL_ARTIFACT
 
 
-class PunctuationModelArtifact(BaseModel):
-    """Official sherpa-onnx English punctuation & casing model archive (Apache-2.0)."""
-
-    model_config = ConfigDict(frozen=True)
-
-    url: str
-    sha256: str
-    local_folder_name: str
-    model_filename: str
-    vocab_filename: str
-
-
-PUNCTUATION_MODEL_ARTIFACT: PunctuationModelArtifact = PunctuationModelArtifact(
-    url=(
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
-        "punctuation-models/sherpa-onnx-online-punct-en-2024-08-06.tar.bz2"
-    ),
-    sha256="9f5e5a72c7d2829635bd074fce92b6bbd5b78da8a52e7ad8ed1be933f366b99d",
-    local_folder_name="sherpa-onnx-online-punct-en-2024-08-06",
-    model_filename="model.onnx",
-    vocab_filename="bpe.vocab",
-)
-
-
-def punctuation_model_artifact() -> PunctuationModelArtifact:
-    """Return the built-in punctuation/casing model artifact descriptor."""
-    return PUNCTUATION_MODEL_ARTIFACT
-
-
 class LLMConfig(BaseModel):
     """Local LLM runtime (llama.cpp). Sampling is chosen per whitelisted model."""
 
@@ -911,7 +910,7 @@ class LLMConfig(BaseModel):
 class VADConfig(BaseModel):
     """Configuration for Voice Activity Detection (VAD) for command and sound modes.
 
-    Dictation uses continuous audio chunks fed to Moonshine streaming (no separate VAD segment pipeline).
+    Dictation buffers continuous audio chunks and batch-decodes via Parakeet TDT (no separate VAD segment pipeline).
 
     Command clips are cut by an energy gate on the raw waveform. Peak gain is not applied
     before that decision, because it lifts the noise floor and quiet speech together.

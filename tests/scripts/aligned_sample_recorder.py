@@ -81,7 +81,7 @@ class AlignedSampleRecorder:
             self.logger.info(f"pickup={self.config.vad.command_pickup}, end_pause={self.config.vad.command_end_pause}")
         else:
             self.logger.info(
-                "dictation label: continuous raw chunks only (in-app dictation uses Moonshine streaming, not VAD segments)"
+                "dictation label: continuous raw chunks only (in-app dictation buffers chunks for Parakeet batch ASR, not VAD segments)"
             )
 
         signal.signal(signal.SIGINT, self._signal_handler)

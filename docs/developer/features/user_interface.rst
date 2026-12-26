@@ -117,18 +117,19 @@ session starts and disappears when it ends. In different modes it renders
 different content:
 
 - **Standard and Type**: a compact indicator that a session is active.
-- **Visual and Hidden**: a transcript view showing finalised lines. Visual shows
-  a live partial-text preview between finals; Hidden does not.
-- **Smart and Amend**: initially a transcript view, then during LLM generation
-  a token-stream view that shows the model's output as it is generated.
+- **Hidden**: a compact indicator while recording and transcribing; the finished
+  transcript is typed once when the session stops.
+- **Smart and Amend**: a compact indicator while recording and transcribing,
+  then during LLM generation a token-stream view that shows the model's output
+  as it is generated.
 
 The popup also displays a wave-meter bar driven by the RMS amplitude of incoming
 audio chunks, giving the user continuous confirmation that the microphone is
 active.
 
 All of these states are driven purely by events. The popup controllers subscribe
-to ``DictationStatusChangedEvent``, ``PartialDictationTextEvent``,
-``FinalDictationTextEvent``, ``LLMProcessingStartedEvent``, and related events.
+to ``DictationStatusChangedEvent``, ``DictationSessionEvent``,
+``LLMProcessingStartedEvent``, and related events.
 The popup never reaches back to ``DictationCoordinator``.
 
 The Grid Overlay

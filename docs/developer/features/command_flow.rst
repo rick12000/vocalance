@@ -222,8 +222,8 @@ ordering prevents any family from shadowing commands in a higher-priority one.
      - Priority rationale
    * - **System** — ``pause``, ``resume``
      - Highest priority. No user-configured command can shadow these.
-   * - **Dictation triggers** — ``dictate``, ``type``, ``smart``, ``visual``,
-       ``hidden``, ``amend``, ``stop``
+   * - **Dictation triggers** — ``dictate``, ``type``, ``smart``,
+       ``amend``, ``stop``, ``pause``
      - Before marks. Single-word triggers like "type" must be claimed here or
        a mark named "type" would shadow them.
    * - **Marks** — ``mark <label>``, ``visualize``, ``reset``, label fallback
