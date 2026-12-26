@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import json
-from typing import Iterable, Optional
+from typing import Optional
 
 import numpy as np
 import vosk
@@ -16,6 +16,32 @@ MIN_DC_TRIM_SAMPLES = 320
 INT16_MIN = -32768.0
 INT16_MAX = 32767.0
 DEFAULT_SAMPLE_RATE = 16000
+HOMOPHONE_CONFIDENCE_SCALE = 0.5
+
+
+def extract_min_word_confidence(
+    entries: list[dict[str, object]],
+    text: str,
+    homophone_words: Optional[frozenset[str]] = None,
+) -> float:
+    """Return the minimum per-word confidence from Kaldi word entries.
+
+    When ``homophone_words`` is supplied (grid open-LM mode), matching tokens are
+    rescaled by ``1 / HOMOPHONE_CONFIDENCE_SCALE`` (clamped to ``1.0``) to account
+    for posterior-probability splitting across identical-sounding words.
+    """
+    if not entries:
+        return 1.0 if text else 0.0
+    scores: list[float] = []
+    for entry in entries:
+        word = str(entry.get("word", ""))
+        if word == "[unk]":
+            continue
+        conf = float(entry.get("conf", 1.0))  # type: ignore[arg-type]
+        if homophone_words and word in homophone_words:
+            conf = min(1.0, conf / HOMOPHONE_CONFIDENCE_SCALE)
+        scores.append(conf)
+    return min(scores) if scores else 0.0
 
 
 def preprocess_command_audio(audio_bytes: bytes, sample_rate: int = DEFAULT_SAMPLE_RATE) -> bytes:
@@ -39,12 +65,49 @@ class VoskEngine:
 
         self._model = vosk.Model(model_path)
         self._recognizer = vosk.KaldiRecognizer(self._model, sample_rate)
+        self._recognizer.SetWords(True)
+        self._recognizer.SetPartialWords(True)
         self._recognizer_lock = asyncio.Lock()
 
-    def build_grammar_recognizer(self, words: Iterable[str]) -> vosk.KaldiRecognizer:
-        """Create a lightweight FST-constrained ``KaldiRecognizer`` sharing the loaded model."""
-        vocab = sorted({word.lower().strip() for word in words if word and word.strip()} | {"[unk]"})
-        return vosk.KaldiRecognizer(self._model, self._sample_rate, json.dumps(vocab))
+    def build_open_recognizer(self) -> vosk.KaldiRecognizer:
+        """Create an unconstrained English LM ``KaldiRecognizer`` sharing the loaded model."""
+        recognizer = vosk.KaldiRecognizer(self._model, self._sample_rate)
+        recognizer.SetWords(True)
+        recognizer.SetPartialWords(True)
+        return recognizer
+
+    def recognize_with_confidence_sync(
+        self,
+        recognizer: vosk.KaldiRecognizer,
+        audio_bytes: bytes,
+        homophone_words: Optional[frozenset[str]] = None,
+    ) -> tuple[str, float]:
+        """Run one recognizer on a preprocessed clip and return ``(lowercase_text, min_word_confidence)``."""
+        if not audio_bytes:
+            return "", 0.0
+        cleaned_audio = preprocess_command_audio(audio_bytes=audio_bytes, sample_rate=self._sample_rate)
+        recognizer.Reset()
+        recognizer.AcceptWaveform(cleaned_audio)
+        result = json.loads(recognizer.FinalResult())
+        text = str(result.get("text", "")).strip().lower()
+        min_conf = extract_min_word_confidence(
+            entries=result.get("result", []),
+            text=text,
+            homophone_words=homophone_words,
+        )
+        return text, min_conf
+
+    def recognize_open_with_confidence_sync(
+        self,
+        audio_bytes: bytes,
+        homophone_words: Optional[frozenset[str]] = None,
+    ) -> tuple[str, float]:
+        """Run the unconstrained English LM recognizer and return ``(lowercase_text, min_word_confidence)``."""
+        return self.recognize_with_confidence_sync(
+            recognizer=self._recognizer,
+            audio_bytes=audio_bytes,
+            homophone_words=homophone_words,
+        )
 
     def recognize_with_recognizer_sync(
         self,
@@ -52,13 +115,8 @@ class VoskEngine:
         audio_bytes: bytes,
     ) -> str:
         """Run one specific recognizer on a preprocessed PCM clip and return raw lowercase text."""
-        if not audio_bytes:
-            return ""
-        cleaned_audio = preprocess_command_audio(audio_bytes=audio_bytes, sample_rate=self._sample_rate)
-        recognizer.Reset()
-        recognizer.AcceptWaveform(cleaned_audio)
-        result = json.loads(recognizer.FinalResult())
-        return str(result.get("text", "")).strip().lower()
+        text, _ = self.recognize_with_confidence_sync(recognizer=recognizer, audio_bytes=audio_bytes)
+        return text
 
     def recognize_sync(self, audio_bytes: bytes, sample_rate: Optional[int] = None) -> str:
         """Run Vosk on one chunk synchronously; returns final text or empty string."""

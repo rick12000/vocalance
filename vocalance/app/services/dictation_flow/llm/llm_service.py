@@ -322,40 +322,50 @@ class LLMService(Service):
 
     async def _complete_via_local_endpoint(
         self,
-        messages: List[Dict[str, str]],
+        steps: List[str],
+        initial_text: str,
         fallback_text: str,
         agentic_prompt: str,
+        message_builder: Callable[[int, str, str], List[Dict[str, str]]],
     ) -> Optional[str]:
         cfg = self.config.llm
-        stop_sequences = dictation_stop_sequences_for_messages(messages)
-        try:
-            raw = await run_blocking(
-                chat_completions_sync,
-                cfg.local_endpoint_base_url,
-                cfg.local_endpoint_model.strip(),
-                messages,
-                cfg.max_tokens,
-                cfg.local_endpoint_timeout_sec,
-                stop_sequences or None,
-                name="llm-endpoint-chat",
-            )
-        except OpenAICompatibleChatError as exc:
-            await self.emit_failed(str(exc), fallback_text)
-            return fallback_text.strip()
-        except Exception as exc:
-            await self.emit_failed(f"Local endpoint request failed: {exc}", fallback_text)
-            return fallback_text.strip()
+        current_text = initial_text
+        for step_index, step_prompt in enumerate(steps):
+            messages = message_builder(step_index, step_prompt, current_text)
+            stop_sequences = dictation_stop_sequences_for_messages(messages)
+            try:
+                raw = await run_blocking(
+                    chat_completions_sync,
+                    cfg.local_endpoint_base_url,
+                    cfg.local_endpoint_model.strip(),
+                    messages,
+                    cfg.max_tokens,
+                    cfg.local_endpoint_timeout_sec,
+                    stop_sequences or None,
+                    name="llm-endpoint-chat",
+                )
+            except OpenAICompatibleChatError as exc:
+                await self.emit_failed(str(exc), fallback_text)
+                return current_text.strip() if step_index > 0 and current_text.strip() else fallback_text.strip()
+            except Exception as exc:
+                await self.emit_failed(f"Local endpoint request failed: {exc}", fallback_text)
+                return current_text.strip() if step_index > 0 and current_text.strip() else fallback_text.strip()
 
-        result = postprocess_llm_completion(raw, messages, start_inside_reasoning=False)
-        final_result = result if result else fallback_text.strip()
-        await self.emit_completed(final_result, agentic_prompt)
+            result = postprocess_llm_completion(raw, messages, start_inside_reasoning=False)
+            if result:
+                current_text = result
+
+        final_result = current_text.strip() if current_text.strip() else fallback_text.strip()
+        await self.emit_completed(final_result, agentic_prompt, steps)
         return final_result
 
     async def _complete_via_shipped_model(
         self,
-        messages: List[Dict[str, str]],
+        steps: List[str],
+        initial_text: str,
         fallback_text: str,
         agentic_prompt: str,
+        message_builder: Callable[[int, str, str], List[Dict[str, str]]],
     ) -> Optional[str]:
         spec = self.active_spec()
         if not spec:
@@ -380,32 +390,51 @@ class LLMService(Service):
             return fallback_text.strip()
 
         self.model_loaded = True
-        stop_sequences = dictation_stop_sequences_for_messages(messages)
+        current_text = initial_text
+        step_index = 0
         try:
-            full_text: List[str] = []
-            async for token in self.generate_streaming(messages, stop=stop_sequences):
-                full_text.append(token)
+            for step_index, step_prompt in enumerate(steps):
+                messages = message_builder(step_index, step_prompt, current_text)
+                stop_sequences = dictation_stop_sequences_for_messages(messages)
+                logger.debug("Running LLM cleanup step %d/%d", step_index + 1, len(steps))
+                full_text: List[str] = []
+                async for token in self.generate_streaming(messages, stop=stop_sequences):
+                    full_text.append(token)
 
-            raw = "".join(full_text)
-            result = postprocess_llm_completion(
-                raw,
-                messages,
-                start_inside_reasoning=spec.stream_starts_in_reasoning,
-            )
-            final_result = result if result else fallback_text.strip()
-            await self.emit_completed(final_result, agentic_prompt)
+                raw = "".join(full_text)
+                result = postprocess_llm_completion(
+                    raw,
+                    messages,
+                    start_inside_reasoning=spec.stream_starts_in_reasoning,
+                )
+                if result:
+                    current_text = result
+
+            final_result = current_text.strip() if current_text.strip() else fallback_text.strip()
+            await self.emit_completed(final_result, agentic_prompt, steps)
             return final_result
         except Exception as e:
             await self.emit_failed(str(e), fallback_text)
-            return fallback_text.strip()
+            return current_text.strip() if step_index > 0 and current_text.strip() else fallback_text.strip()
         finally:
             await self.dispose_loaded_model()
 
-    async def run_chat_completion(
+    @staticmethod
+    def _normalize_prompt_steps(agentic_prompt: str, prompt_steps: Optional[List[str]] = None) -> List[str]:
+        if prompt_steps:
+            cleaned = [step.strip() for step in prompt_steps if step and step.strip()]
+            if cleaned:
+                return cleaned
+        trimmed = (agentic_prompt or "").strip()
+        return [trimmed] if trimmed else [""]
+
+    async def run_sequential_completion(
         self,
-        messages: List[Dict[str, str]],
+        steps: List[str],
+        initial_text: str,
         fallback_text: str,
         agentic_prompt: str,
+        message_builder: Callable[[int, str, str], List[Dict[str, str]]],
         _stream_session_id: Optional[str],
     ) -> Optional[str]:
         async with self.request_lock:
@@ -416,16 +445,57 @@ class LLMService(Service):
                         fallback_text,
                     )
                     return fallback_text.strip()
-                return await self._complete_via_local_endpoint(messages, fallback_text, agentic_prompt)
-            return await self._complete_via_shipped_model(messages, fallback_text, agentic_prompt)
+                return await self._complete_via_local_endpoint(steps, initial_text, fallback_text, agentic_prompt, message_builder)
+            return await self._complete_via_shipped_model(steps, initial_text, fallback_text, agentic_prompt, message_builder)
 
-    async def process_dictation_streaming(self, raw_text: str, agentic_prompt: str, stream_session_id: str) -> Optional[str]:
-        messages = self.build_messages(agentic_prompt, raw_text)
-        return await self.run_chat_completion(messages, raw_text, agentic_prompt, stream_session_id)
+    async def run_chat_completion(
+        self,
+        messages: List[Dict[str, str]],
+        fallback_text: str,
+        agentic_prompt: str,
+        _stream_session_id: Optional[str],
+    ) -> Optional[str]:
+        return await self.run_sequential_completion(
+            steps=[agentic_prompt],
+            initial_text=fallback_text,
+            fallback_text=fallback_text,
+            agentic_prompt=agentic_prompt,
+            message_builder=lambda _idx, _step, _text: messages,
+            _stream_session_id=_stream_session_id,
+        )
 
-    async def process_dictation(self, raw_text: str, agentic_prompt: str) -> Optional[str]:
-        messages = self.build_messages(agentic_prompt, raw_text)
-        return await self.run_chat_completion(messages, raw_text, agentic_prompt, None)
+    async def process_dictation_streaming(
+        self,
+        raw_text: str,
+        agentic_prompt: str,
+        stream_session_id: str,
+        prompt_steps: Optional[List[str]] = None,
+    ) -> Optional[str]:
+        steps = self._normalize_prompt_steps(agentic_prompt, prompt_steps)
+        return await self.run_sequential_completion(
+            steps=steps,
+            initial_text=raw_text,
+            fallback_text=raw_text,
+            agentic_prompt=agentic_prompt,
+            message_builder=lambda _idx, step_prompt, current_text: self.build_messages(step_prompt, current_text),
+            _stream_session_id=stream_session_id,
+        )
+
+    async def process_dictation(
+        self,
+        raw_text: str,
+        agentic_prompt: str,
+        prompt_steps: Optional[List[str]] = None,
+    ) -> Optional[str]:
+        steps = self._normalize_prompt_steps(agentic_prompt, prompt_steps)
+        return await self.run_sequential_completion(
+            steps=steps,
+            initial_text=raw_text,
+            fallback_text=raw_text,
+            agentic_prompt=agentic_prompt,
+            message_builder=lambda _idx, step_prompt, current_text: self.build_messages(step_prompt, current_text),
+            _stream_session_id=None,
+        )
 
     async def process_amend_streaming(
         self,
@@ -433,9 +503,23 @@ class LLMService(Service):
         spoken_prompt: str,
         agentic_prompt: str,
         stream_session_id: str,
+        prompt_steps: Optional[List[str]] = None,
     ) -> Optional[str]:
-        messages = self.build_amend_messages(agentic_prompt, clipboard_text, spoken_prompt)
-        return await self.run_chat_completion(messages, spoken_prompt, agentic_prompt, stream_session_id)
+        steps = self._normalize_prompt_steps(agentic_prompt, prompt_steps)
+
+        def build_amend_step(step_index: int, step_prompt: str, current_text: str) -> List[Dict[str, str]]:
+            if step_index == 0:
+                return self.build_amend_messages(step_prompt, clipboard_text, spoken_prompt)
+            return self.build_messages(step_prompt, current_text)
+
+        return await self.run_sequential_completion(
+            steps=steps,
+            initial_text=clipboard_text,
+            fallback_text=spoken_prompt,
+            agentic_prompt=agentic_prompt,
+            message_builder=build_amend_step,
+            _stream_session_id=stream_session_id,
+        )
 
     def build_messages(self, agentic_prompt: str, raw_text: str) -> List[Dict[str, str]]:
         return build_dictation_chat_messages(agentic_prompt, raw_text)
@@ -521,8 +605,19 @@ class LLMService(Service):
         finally:
             await executor_task
 
-    async def emit_completed(self, processed_text: str, agentic_prompt: str) -> None:
-        await self.event_bus.publish(LLMProcessingCompletedEvent(processed_text=processed_text, agentic_prompt=agentic_prompt))
+    async def emit_completed(
+        self,
+        processed_text: str,
+        agentic_prompt: str,
+        prompt_steps: Optional[List[str]] = None,
+    ) -> None:
+        await self.event_bus.publish(
+            LLMProcessingCompletedEvent(
+                processed_text=processed_text,
+                agentic_prompt=agentic_prompt,
+                prompt_steps=list(prompt_steps or []),
+            )
+        )
 
     async def emit_failed(self, error_message: str, original_text: str) -> None:
         await self.event_bus.publish(LLMProcessingFailedEvent(error_message=error_message, original_text=original_text))

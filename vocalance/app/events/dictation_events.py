@@ -50,6 +50,7 @@ class LLMProcessingStartedEvent(BaseEvent):
 
     raw_text: str = Field(description="Raw dictated text to be processed")
     agentic_prompt: str = Field(description="The agentic prompt being used")
+    prompt_steps: List[str] = Field(default_factory=list, description="Sequential prompt steps being executed")
     session_id: Optional[str] = Field(
         default=None,
         description="LLM session identifier for correlating ready/token events",
@@ -61,6 +62,7 @@ class LLMProcessingCompletedEvent(BaseEvent):
 
     processed_text: str = Field(description="LLM processed text")
     agentic_prompt: str = Field(description="The agentic prompt that was used")
+    prompt_steps: List[str] = Field(default_factory=list, description="Sequential prompt steps that were executed")
 
 
 class LLMProcessingFailedEvent(BaseEvent):
@@ -94,6 +96,7 @@ class AgenticPromptUpdatedEvent(BaseEvent):
 
     prompt: str = Field(description="The new agentic prompt")
     prompt_id: str = Field(description="Unique identifier for the prompt")
+    steps: List[str] = Field(default_factory=list, description="Sequential prompt steps for the active instruction")
 
 
 class AgenticPromptListUpdatedEvent(BaseEvent):
@@ -133,6 +136,7 @@ class AgenticPromptUiOperationEvent(BaseEvent):
     prompt_text: str = ""
     prompt_id: str = ""
     text: str = ""
+    steps: List[str] = Field(default_factory=list)
 
 
 DictationAliasUiOp = Literal["add", "update", "delete", "refresh_list"]

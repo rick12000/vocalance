@@ -1014,6 +1014,12 @@ class CommandParserConfig(BaseModel):
         default=100.0,
         description="Minimum milliseconds between executed parsed commands; later commands in the window are ignored.",
     )
+    min_command_confidence: float = Field(
+        default=0.60,
+        ge=0.0,
+        le=1.0,
+        description="Minimum Vosk per-word confidence required to accept a command or grid utterance.",
+    )
 
 
 class AutomationServiceConfig(BaseModel):

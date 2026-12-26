@@ -11,11 +11,14 @@ from vocalance.app.events.core_events import (
     SegmentedAudioChunkEvent,
 )
 from vocalance.app.events.dictation_events import DictationControlEvent, DictationModeDisableOthersEvent
+from vocalance.app.events.grid_events import GridStateEvent
+from vocalance.app.services.command_flow.speech_recognition.command_speech_service import GRID_HOMOPHONE_WORDS
+from vocalance.app.services.command_flow.speech_recognition.vosk_engine import extract_min_word_confidence
 
 
 @pytest.mark.asyncio
 async def test_normal_mode_publishes_recognized_command_text(command_speech_service, command_audio_bytes, event_collector):
-    command_speech_service.vosk_engine.recognize_with_recognizer_sync = Mock(return_value="copy")
+    command_speech_service.vosk_engine.recognize_open_with_confidence_sync = Mock(return_value=("copy", 0.95))
     recognized = event_collector(CommandTextRecognizedEvent)
 
     await command_speech_service.event_bus.publish(
@@ -25,16 +28,29 @@ async def test_normal_mode_publishes_recognized_command_text(command_speech_serv
 
     assert len(recognized) == 1
     assert recognized[0].text == "copy"
-    assert recognized[0].engine == "vosk-grammar"
+    assert recognized[0].engine == "vosk"
     assert recognized[0].mode == "command"
+
+
+@pytest.mark.asyncio
+async def test_low_confidence_command_is_dropped(command_speech_service, command_audio_bytes, event_collector):
+    command_speech_service.vosk_engine.recognize_open_with_confidence_sync = Mock(return_value=("amend", 0.25))
+    recognized = event_collector(CommandTextRecognizedEvent)
+
+    await command_speech_service.event_bus.publish(
+        CommandAudioSegmentReadyEvent(audio_bytes=command_audio_bytes, sample_rate=16000, utterance_id=3)
+    )
+    await asyncio.sleep(0.1)
+
+    assert recognized == []
 
 
 @pytest.mark.asyncio
 async def test_fast_highway_dispatches_immediately_and_skips_duplicate_segment_ready(
     command_speech_service, command_audio_bytes, event_collector
 ):
-    command_speech_service.cmd_rec.PartialResult = Mock(return_value='{"partial": "right click"}')
-    command_speech_service.vosk_engine.recognize_with_recognizer_sync = Mock(return_value="right click")
+    command_speech_service.stream_rec.PartialResult = Mock(return_value='{"partial": "right click"}')
+    command_speech_service.vosk_engine.recognize_open_with_confidence_sync = Mock(return_value=("right click", 1.0))
     recognized = event_collector(CommandTextRecognizedEvent)
 
     await command_speech_service.event_bus.publish(
@@ -57,22 +73,8 @@ async def test_fast_highway_dispatches_immediately_and_skips_duplicate_segment_r
 
 
 @pytest.mark.asyncio
-async def test_mark_unk_falls_back_to_open_recognizer(command_speech_service, command_audio_bytes, event_collector):
-    command_speech_service.vosk_engine.recognize_with_recognizer_sync = Mock(return_value="mark [unk]")
-    command_speech_service.vosk_engine.recognize_sync = Mock(return_value="mark terminal")
-    recognized = event_collector(CommandTextRecognizedEvent)
-
-    await command_speech_service.event_bus.publish(
-        CommandAudioSegmentReadyEvent(audio_bytes=command_audio_bytes, sample_rate=16000, utterance_id=5)
-    )
-    await asyncio.sleep(0.1)
-
-    assert [e.text for e in recognized] == ["mark terminal"]
-
-
-@pytest.mark.asyncio
 async def test_normal_mode_suppresses_blank_and_unk(command_speech_service, command_audio_bytes, event_collector):
-    command_speech_service.vosk_engine.recognize_with_recognizer_sync = Mock(return_value="[unk]")
+    command_speech_service.vosk_engine.recognize_open_with_confidence_sync = Mock(return_value=("[unk]", 0.0))
     recognized = event_collector(CommandTextRecognizedEvent)
 
     await command_speech_service.event_bus.publish(
@@ -101,12 +103,12 @@ async def test_dictation_mode_emits_parallel_control_event_and_no_command(
     await asyncio.sleep(0.1)
 
     assert recognized == []
-    assert [(c.action, c.phrase) for c in controls] == [("stop", "amber")]
+    assert [(control.action, control.phrase) for control in controls] == [("stop", "amber")]
 
 
 @pytest.mark.asyncio
 async def test_system_paused_ignores_non_resume_commands(command_speech_service, command_audio_bytes, event_collector):
-    command_speech_service.vosk_engine.recognize_with_recognizer_sync = Mock(return_value="copy")
+    command_speech_service.vosk_engine.recognize_open_with_confidence_sync = Mock(return_value=("copy", 1.0))
     recognized = event_collector(CommandTextRecognizedEvent)
 
     await command_speech_service.event_bus.publish(SystemControlCommandParsedEvent(command=PauseCommand()))
@@ -117,19 +119,19 @@ async def test_system_paused_ignores_non_resume_commands(command_speech_service,
     await asyncio.sleep(0.05)
     assert recognized == []
 
-    command_speech_service.vosk_engine.recognize_with_recognizer_sync = Mock(return_value="resume")
+    command_speech_service.vosk_engine.recognize_open_with_confidence_sync = Mock(return_value=("resume", 1.0))
     await command_speech_service.event_bus.publish(
         CommandAudioSegmentReadyEvent(audio_bytes=command_audio_bytes, sample_rate=16000, utterance_id=9)
     )
     await asyncio.sleep(0.05)
-    assert [e.text for e in recognized] == ["resume"]
+    assert [event.text for event in recognized] == ["resume"]
 
     await command_speech_service.event_bus.publish(SystemControlCommandParsedEvent(command=ResumeCommand()))
 
 
 @pytest.mark.asyncio
 async def test_duplicate_stuttered_word_is_collapsed(command_speech_service, command_audio_bytes, event_collector):
-    command_speech_service.vosk_engine.recognize_with_recognizer_sync = Mock(return_value="click click")
+    command_speech_service.vosk_engine.recognize_open_with_confidence_sync = Mock(return_value=("click click", 1.0))
     recognized = event_collector(CommandTextRecognizedEvent)
 
     await command_speech_service.event_bus.publish(
@@ -137,19 +139,33 @@ async def test_duplicate_stuttered_word_is_collapsed(command_speech_service, com
     )
     await asyncio.sleep(0.1)
 
-    assert [e.text for e in recognized] == ["click"]
+    assert [event.text for event in recognized] == ["click"]
 
 
 @pytest.mark.asyncio
-async def test_grid_final_digit_fires_immediately_when_no_extension_fits(command_speech_service, event_collector):
-    from vocalance.app.events.grid_events import GridStateEvent
-
-    await command_speech_service.event_bus.publish(GridStateEvent(state="visible", config={"num_rects": 500}))
+async def test_grid_highway_fires_with_high_confidence_and_drops_low_confidence(command_speech_service, event_collector):
+    await command_speech_service.event_bus.publish(GridStateEvent(state="visible", config={"num_rects": 4000}))
     await asyncio.sleep(0.05)
 
-    command_speech_service.cmd_rec.PartialResult = Mock(return_value='{"partial": "four one three"}')
     recognized = event_collector(CommandTextRecognizedEvent)
 
+    # Low-confidence partial must NOT fire.
+    command_speech_service.stream_rec.PartialResult = Mock(
+        return_value='{"partial": "five one two", "partial_result": [{"word": "five", "conf": 0.40}, {"word": "one", "conf": 0.95}, {"word": "two", "conf": 0.95}]}'
+    )
+    await command_speech_service.event_bus.publish(
+        SegmentedAudioChunkEvent(pcm_bytes=b"\x01\x00" * 480, sample_rate=16000, in_utterance=True, closed_utterance_id=None)
+    )
+    await command_speech_service.event_bus.publish(
+        SegmentedAudioChunkEvent(pcm_bytes=b"\x01\x00" * 480, sample_rate=16000, in_utterance=True, closed_utterance_id=None)
+    )
+    await asyncio.sleep(0.05)
+    assert recognized == []
+
+    # High-confidence partial fires immediately on the full-LM grid stream.
+    command_speech_service.stream_rec.PartialResult = Mock(
+        return_value='{"partial": "five one two", "partial_result": [{"word": "five", "conf": 0.98}, {"word": "one", "conf": 0.99}, {"word": "two", "conf": 1.0}]}'
+    )
     await command_speech_service.event_bus.publish(
         SegmentedAudioChunkEvent(pcm_bytes=b"\x01\x00" * 480, sample_rate=16000, in_utterance=True, closed_utterance_id=None)
     )
@@ -157,9 +173,7 @@ async def test_grid_final_digit_fires_immediately_when_no_extension_fits(command
         SegmentedAudioChunkEvent(pcm_bytes=b"\x01\x00" * 480, sample_rate=16000, in_utterance=True, closed_utterance_id=None)
     )
     await asyncio.sleep(0.1)
-
-    assert len(recognized) == 1
-    assert recognized[0].text == "four one three"
+    assert [event.text for event in recognized] == ["five one two"]
     assert recognized[0].engine == "vosk-grid-fast"
 
 
@@ -167,12 +181,10 @@ async def test_grid_final_digit_fires_immediately_when_no_extension_fits(command
 async def test_grid_mode_uses_full_english_lm_and_rejects_out_of_range(
     command_speech_service, command_audio_bytes, event_collector
 ):
-    from vocalance.app.events.grid_events import GridStateEvent
-
     await command_speech_service.event_bus.publish(GridStateEvent(state="visible", config={"num_rects": 1000}))
     await asyncio.sleep(0.05)
 
-    command_speech_service.vosk_engine.recognize_sync = Mock(return_value="eight hundred ninety")
+    command_speech_service.vosk_engine.recognize_open_with_confidence_sync = Mock(return_value=("eight hundred ninety", 0.95))
     recognized = event_collector(CommandTextRecognizedEvent)
 
     await command_speech_service.event_bus.publish(
@@ -180,13 +192,31 @@ async def test_grid_mode_uses_full_english_lm_and_rejects_out_of_range(
     )
     await asyncio.sleep(0.1)
 
-    assert [e.text for e in recognized] == ["eight hundred ninety"]
+    assert [event.text for event in recognized] == ["eight hundred ninety"]
     assert recognized[0].engine == "vosk-grid"
 
-    # Out-of-range or garbage phrase is ignored safely instead of misclicking.
-    command_speech_service.vosk_engine.recognize_sync = Mock(return_value="eighty one hundred ninety")
+    command_speech_service.vosk_engine.recognize_open_with_confidence_sync = Mock(return_value=("eighty one hundred ninety", 0.95))
     await command_speech_service.event_bus.publish(
         CommandAudioSegmentReadyEvent(audio_bytes=command_audio_bytes, sample_rate=16000, utterance_id=56)
     )
     await asyncio.sleep(0.1)
     assert len(recognized) == 1
+
+
+def test_extract_min_word_confidence_rescales_grid_homophones_per_word():
+    # Grid homophone split ('for' vs 'four') clears threshold.
+    assert (
+        extract_min_word_confidence(entries=[{"word": "for", "conf": 0.53}], text="for", homophone_words=GRID_HOMOPHONE_WORDS)
+        == 1.0
+    )
+    # Noise blip even on a homophone stays rejected (< 0.60).
+    assert extract_min_word_confidence(
+        entries=[{"word": "for", "conf": 0.15}], text="for", homophone_words=GRID_HOMOPHONE_WORDS
+    ) == pytest.approx(0.30)
+    # Mixed utterance still fails on the low-confidence non-homophone word.
+    mixed = [{"word": "for", "conf": 0.53}, {"word": "nine", "conf": 0.35}]
+    assert extract_min_word_confidence(entries=mixed, text="for nine", homophone_words=GRID_HOMOPHONE_WORDS) == pytest.approx(0.35)
+    # Outside grid mode, no homophone rescaling occurs.
+    assert extract_min_word_confidence(entries=[{"word": "for", "conf": 0.53}], text="for", homophone_words=None) == pytest.approx(
+        0.53
+    )

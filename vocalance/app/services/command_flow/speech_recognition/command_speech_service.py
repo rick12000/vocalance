@@ -35,10 +35,10 @@ from vocalance.app.lifecycle.worker import run_blocking, schedule_on_loop_callba
 from vocalance.app.services.base_service import Service
 from vocalance.app.services.command_flow.parsing.command_projection import load_action_map
 from vocalance.app.services.command_flow.parsing.text_command_parse import SYSTEM_CONTROL_PHRASES, build_triggers_from_config
-from vocalance.app.services.command_flow.speech_recognition.vosk_engine import VoskEngine
+from vocalance.app.services.command_flow.speech_recognition.vosk_engine import VoskEngine, extract_min_word_confidence
 from vocalance.app.services.storage.storage_models import MarksData
 from vocalance.app.services.storage.storage_service import StorageService
-from vocalance.app.utils.number_parser import NUMBER_WORDS, SCALE_WORDS, parse_number
+from vocalance.app.utils.number_parser import HOMOPHONES, parse_number
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +49,7 @@ WORK_QUEUE_MAXSIZE = 256
 MIN_PARTIAL_STABILITY_COUNT = 2
 MS_PER_SECOND = 1000.0
 GRID_CONTROL_PHRASES: frozenset[str] = frozenset({"escape", "click", "right click", "pause", "resume", "go", "hover", "move"})
+GRID_HOMOPHONE_WORDS: frozenset[str] = frozenset(HOMOPHONES.keys())
 
 StreamChunkItem = tuple[str, bytes, bool, Optional[int]]
 SegmentReadyItem = tuple[str, bytes, int, int]
@@ -97,8 +98,18 @@ def build_dictation_control_map(config: GlobalAppConfig) -> dict[str, DictationC
     return mapping
 
 
+def extract_min_confidence(
+    payload: dict,
+    text: str,
+    key: str,
+    homophone_words: Optional[frozenset[str]] = None,
+) -> float:
+    """Extract minimum per-word confidence from a Vosk Result or PartialResult payload."""
+    return extract_min_word_confidence(entries=payload.get(key, []), text=text, homophone_words=homophone_words)
+
+
 class CommandSpeechService(Service):
-    """Grammar-constrained Vosk with fast-highway dispatch, full-LM grid mode, and parallel dictation control."""
+    """Full-LM Vosk with fast-highway dispatch, grid homophone rescaling, and parallel dictation control."""
 
     def __init__(
         self,
@@ -111,13 +122,10 @@ class CommandSpeechService(Service):
         self.storage = storage
 
         self.vosk_engine: Optional[VoskEngine] = None
-        self.cmd_rec: Optional[vosk.KaldiRecognizer] = None
-        self.grid_rec: Optional[vosk.KaldiRecognizer] = None
-        self.paused_rec: Optional[vosk.KaldiRecognizer] = None
+        self.stream_rec: Optional[vosk.KaldiRecognizer] = None
 
         self.fast_highway: frozenset[str] = frozenset()
         self.dictation_phrase_to_action: dict[str, DictationControlAction] = build_dictation_control_map(config)
-        self.create_mark_prefix: str = config.mark.triggers.create_mark.lower().strip()
 
         self.state_lock = threading.Lock()
         self.work_queue: queue.Queue[Optional[WorkItem]] = queue.Queue(maxsize=WORK_QUEUE_MAXSIZE)
@@ -158,11 +166,10 @@ class CommandSpeechService(Service):
             )
 
         self.vosk_engine = await run_blocking(load_vosk, name="vosk-load")
-        self.paused_rec = self.vosk_engine.build_grammar_recognizer(words=["resume"])
-        await self.rebuild_grid_grammar()
-        await self.rebuild_command_grammar()
+        self.stream_rec = self.vosk_engine.build_open_recognizer()
+        await self.rebuild_fast_highway()
         self.start_worker()
-        logger.info("CommandSpeechService (grammar Vosk + fast highway) initialized")
+        logger.info("CommandSpeechService (full-LM Vosk + fast highway) initialized")
         return True
 
     def start_worker(self) -> None:
@@ -183,24 +190,8 @@ class CommandSpeechService(Service):
         if worker.is_alive():
             worker.join(timeout=WORKER_STOP_TIMEOUT_SEC)
 
-    async def rebuild_grid_grammar(self) -> None:
-        if self.vosk_engine is None:
-            return
-        grid_cfg = self.config.grid
-        grid_entries: set[str] = {
-            grid_cfg.show_grid_phrase.lower(),
-            grid_cfg.hover_grid_phrase.lower(),
-            grid_cfg.drag_grid_phrase.lower(),
-            *GRID_CONTROL_PHRASES,
-            "and",
-        }
-        grid_entries.update(NUMBER_WORDS.keys())
-        grid_entries.update(SCALE_WORDS)
-        recognizer = self.vosk_engine.build_grammar_recognizer(words=grid_entries)
-        with self.state_lock:
-            self.grid_rec = recognizer
-
-    async def rebuild_command_grammar(self) -> None:
+    async def rebuild_fast_highway(self) -> None:
+        """Recompute the set of unambiguous, non-repeatable commands eligible for partial dispatch."""
         if self.vosk_engine is None:
             return
         triggers = build_triggers_from_config(self.config)
@@ -236,25 +227,29 @@ class CommandSpeechService(Service):
         all_phrases.update(grid_show)
         all_phrases.update(action_map.keys())
 
+        dictation_triggers = {
+            triggers.dictation_start_trigger,
+            triggers.dictation_stop_trigger,
+            triggers.dictation_pause_trigger,
+            triggers.dictation_type_trigger,
+            triggers.dictation_smart_trigger,
+            triggers.dictation_visual_trigger,
+            triggers.dictation_amend_trigger,
+        }
         prefixes = compute_strict_prefixes(all_phrases)
         repeatable = {key for key, spec in action_map.items() if spec.supports_repeat} | grid_show
+        # Keep high-impact dictation/mode triggers off the PartialResult highway so they require a finalized clip.
         fast_highway = frozenset(
             phrase
             for phrase in all_phrases
-            if phrase not in prefixes and phrase not in repeatable and phrase != triggers.mark_create_prefix
+            if phrase not in prefixes
+            and phrase not in repeatable
+            and phrase not in dictation_triggers
+            and phrase != triggers.mark_create_prefix
         )
 
-        # Phrase-based bigram grammar preserves real multi-word command transitions.
-        grammar_entries: set[str] = set(all_phrases)
-        grammar_entries.update(NUMBER_WORDS.keys())
-        grammar_entries.update(SCALE_WORDS)
-        grammar_entries.add("and")
-        recognizer = self.vosk_engine.build_grammar_recognizer(words=grammar_entries)
-
         with self.state_lock:
-            self.cmd_rec = recognizer
             self.fast_highway = fast_highway
-            self.create_mark_prefix = triggers.mark_create_prefix
 
     def enqueue_work(self, item: WorkItem) -> None:
         try:
@@ -270,17 +265,6 @@ class CommandSpeechService(Service):
             self.work_queue.put_nowait(item)
         except queue.Full:
             pass
-
-    def select_recognizer(
-        self,
-        paused: bool,
-        grid_max: Optional[int],
-    ) -> Optional[vosk.KaldiRecognizer]:
-        if paused:
-            return self.paused_rec
-        if grid_max is not None and self.grid_rec is not None:
-            return self.grid_rec
-        return self.cmd_rec
 
     def reset_stream_state(self) -> None:
         self.in_stream_utterance = False
@@ -361,7 +345,7 @@ class CommandSpeechService(Service):
             dictation = self.dictation_active
             paused = self.system_paused
             grid_max = self.grid_max_cell_count
-            recognizer = self.select_recognizer(paused=paused, grid_max=grid_max)
+            recognizer = self.stream_rec
             fast_highway = self.fast_highway
 
         if dictation or recognizer is None:
@@ -375,12 +359,18 @@ class CommandSpeechService(Service):
         if not self.utterance_dispatched:
             start_time = time.perf_counter()
             if recognizer.AcceptWaveform(pcm_bytes):
-                raw_text = json.loads(recognizer.Result()).get("text", "")
+                payload = json.loads(recognizer.Result())
+                raw_text = str(payload.get("text", ""))
+                word_key = "result"
                 is_final = True
             else:
-                raw_text = json.loads(recognizer.PartialResult()).get("partial", "")
+                payload = json.loads(recognizer.PartialResult())
+                raw_text = str(payload.get("partial", ""))
+                word_key = "partial_result"
                 is_final = False
             candidate = clean_vosk_text(raw_text)
+            homophones = GRID_HOMOPHONE_WORDS if (not paused and grid_max is not None) else None
+            min_conf = extract_min_confidence(payload=payload, text=candidate, key=word_key, homophone_words=homophones)
             elapsed_ms = (time.perf_counter() - start_time) * MS_PER_SECOND
 
             if is_final:
@@ -395,6 +385,7 @@ class CommandSpeechService(Service):
             if candidate and (is_final or self.partial_stable_count >= MIN_PARTIAL_STABILITY_COUNT):
                 self.maybe_dispatch_highway(
                     candidate=candidate,
+                    min_conf=min_conf,
                     paused=paused,
                     grid_max=grid_max,
                     fast_highway=fast_highway,
@@ -411,27 +402,41 @@ class CommandSpeechService(Service):
     def maybe_dispatch_highway(
         self,
         candidate: str,
+        min_conf: float,
         paused: bool,
         grid_max: Optional[int],
         fast_highway: frozenset[str],
         recognizer: vosk.KaldiRecognizer,
         elapsed_ms: float,
     ) -> None:
-        if paused:
-            if candidate == "resume":
-                self.dispatch_command(text="resume", engine_name="vosk-grammar", elapsed_ms=elapsed_ms, recognizer=recognizer)
+        min_required = self.config.command_parser.min_command_confidence
+        if min_conf < min_required:
+            logger.debug("[CMD-HIGHWAY-LOW-CONF] skipped %r (conf=%.2f < %.2f)", candidate, min_conf, min_required)
             return
 
-        if candidate in fast_highway:
-            logger.info("[CMD-HIGHWAY] %r (%.1f ms)", candidate, elapsed_ms)
-            self.dispatch_command(text=candidate, engine_name="vosk-highway", elapsed_ms=elapsed_ms, recognizer=recognizer)
+        if paused:
+            if candidate == "resume":
+                logger.info("[CMD-HIGHWAY] paused -> 'resume' (conf=%.2f, %.1f ms)", min_conf, elapsed_ms)
+                self.dispatch_command(text="resume", engine_name="vosk", elapsed_ms=elapsed_ms, recognizer=recognizer)
             return
 
         if grid_max is not None:
             number = parse_number(text=candidate, min_value=1, max_value=grid_max)
             if number is not None and number * 10 > grid_max:
-                logger.info("[CMD-HIGHWAY] grid final digit %r -> %d (max=%d, %.1f ms)", candidate, number, grid_max, elapsed_ms)
+                logger.info(
+                    "[CMD-HIGHWAY] grid final digit %r -> %d (max=%d, conf=%.2f, %.1f ms)",
+                    candidate,
+                    number,
+                    grid_max,
+                    min_conf,
+                    elapsed_ms,
+                )
                 self.dispatch_command(text=candidate, engine_name="vosk-grid-fast", elapsed_ms=elapsed_ms, recognizer=recognizer)
+            return
+
+        if candidate in fast_highway:
+            logger.info("[CMD-HIGHWAY] %r (conf=%.2f, %.1f ms)", candidate, min_conf, elapsed_ms)
+            self.dispatch_command(text=candidate, engine_name="vosk-highway", elapsed_ms=elapsed_ms, recognizer=recognizer)
 
     def dispatch_command(
         self,
@@ -453,9 +458,7 @@ class CommandSpeechService(Service):
             dictation = self.dictation_active
             paused = self.system_paused
             grid_max = self.grid_max_cell_count
-            recognizer = self.select_recognizer(paused=paused, grid_max=grid_max)
             dict_map = self.dictation_phrase_to_action
-            mark_prefix = self.create_mark_prefix
 
         if engine is None:
             return
@@ -485,27 +488,29 @@ class CommandSpeechService(Service):
             )
             return
 
-        if recognizer is None:
-            return
-
-        raw_text = engine.recognize_with_recognizer_sync(recognizer=recognizer, audio_bytes=audio_bytes)
+        raw_text, min_conf = engine.recognize_open_with_confidence_sync(audio_bytes=audio_bytes)
         text = collapse_duplicate_word(clean_vosk_text(raw_text))
-
-        if not paused and raw_text.startswith(f"{mark_prefix} ") and "[unk]" in raw_text:
-            open_text = clean_vosk_text(engine.recognize_sync(audio_bytes, sample_rate))
-            if open_text:
-                text = open_text
 
         elapsed_ms = (time.perf_counter() - start_time) * MS_PER_SECOND
         if not text or (paused and text != "resume"):
             return
 
+        min_required = self.config.command_parser.min_command_confidence
+        if min_conf < min_required:
+            logger.info(
+                "[CMD-LOW-CONF] dropped %r (raw=%r, conf=%.2f < %.2f, %.1f ms)",
+                text,
+                raw_text,
+                min_conf,
+                min_required,
+                elapsed_ms,
+            )
+            return
+
         if utterance_id > 0:
             self.last_dispatched_utterance_id = utterance_id
-        logger.info("[CMD-FINAL] %r (raw=%r, %.1f ms)", text, raw_text, elapsed_ms)
-        self.emit_event(
-            CommandTextRecognizedEvent(text=text, processing_time_ms=elapsed_ms, engine="vosk-grammar", mode="command")
-        )
+        logger.info("[CMD-FINAL] %r (raw=%r, conf=%.2f, %.1f ms)", text, raw_text, min_conf, elapsed_ms)
+        self.emit_event(CommandTextRecognizedEvent(text=text, processing_time_ms=elapsed_ms, engine="vosk", mode="command"))
 
     def process_grid_segment(
         self,
@@ -516,11 +521,18 @@ class CommandSpeechService(Service):
         utterance_id: int,
         start_time: float,
     ) -> None:
-        """Decode grid utterances with Vosk's full English LM and validate range."""
-        raw_text = engine.recognize_sync(audio_bytes, sample_rate)
+        """Decode grid utterances with Vosk's full English LM and validate range and confidence."""
+        raw_text, min_conf = engine.recognize_open_with_confidence_sync(
+            audio_bytes=audio_bytes,
+            homophone_words=GRID_HOMOPHONE_WORDS,
+        )
         text = collapse_duplicate_word(clean_vosk_text(raw_text))
         elapsed_ms = (time.perf_counter() - start_time) * MS_PER_SECOND
         if not text:
+            return
+        min_required = self.config.command_parser.min_command_confidence
+        if min_conf < min_required:
+            logger.info("[CMD-GRID-LOW-CONF] dropped %r (conf=%.2f < %.2f, %.1f ms)", text, min_conf, min_required, elapsed_ms)
             return
         number = parse_number(text=text, min_value=1, max_value=grid_max)
         if text not in GRID_CONTROL_PHRASES and number is None:
@@ -528,7 +540,7 @@ class CommandSpeechService(Service):
             return
         if utterance_id > 0:
             self.last_dispatched_utterance_id = utterance_id
-        logger.info("[CMD-GRID] %r (%.1f ms)", text, elapsed_ms)
+        logger.info("[CMD-GRID] %r (conf=%.2f, %.1f ms)", text, min_conf, elapsed_ms)
         self.emit_event(CommandTextRecognizedEvent(text=text, processing_time_ms=elapsed_ms, engine="vosk-grid", mode="command"))
 
     async def handle_grid_state(self, event: GridStateEvent) -> None:
@@ -551,13 +563,13 @@ class CommandSpeechService(Service):
         with self.state_lock:
             self.dictation_active = event.dictation_mode_active
             self.reset_stream_state()
-            if self.cmd_rec is not None:
-                self.cmd_rec.Reset()
+            if self.stream_rec is not None:
+                self.stream_rec.Reset()
 
     async def handle_dictation_paused(self, event: DictationPausedStateEvent) -> None:
         if self.dictation_paused != event.is_paused:
             self.dictation_paused = event.is_paused
-            await self.rebuild_command_grammar()
+            await self.rebuild_fast_highway()
 
     async def handle_system_control(self, event: SystemControlCommandParsedEvent) -> None:
         with self.state_lock:
@@ -568,19 +580,16 @@ class CommandSpeechService(Service):
             self.reset_stream_state()
 
     async def handle_vocabulary_changed(self, _: object) -> None:
-        await self.rebuild_command_grammar()
+        await self.rebuild_fast_highway()
 
     async def handle_settings_changed(self, _: SettingsChangedEvent) -> None:
         self.dictation_phrase_to_action = build_dictation_control_map(self.config)
-        await self.rebuild_grid_grammar()
-        await self.rebuild_command_grammar()
+        await self.rebuild_fast_highway()
 
     async def shutdown(self) -> None:
         self.stop_worker()
         with self.state_lock:
-            self.cmd_rec = None
-            self.grid_rec = None
-            self.paused_rec = None
+            self.stream_rec = None
         if self.vosk_engine is not None:
             await self.vosk_engine.shutdown()
             self.vosk_engine = None

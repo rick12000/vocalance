@@ -5,8 +5,11 @@ import pytest
 from vocalance.app.events.dictation_events import AgenticPromptUiOperationEvent
 from vocalance.app.services.dictation_flow.llm.agentic_prompt_service import (
     _CLARITY_FORMAT_PROMPT,
+    _CLARITY_FORMAT_PROMPT_STEPS,
     _DEFAULT_PROMPT,
     _DEFAULT_PROMPT_NAME,
+    _DEFAULT_PROMPT_STEPS,
+    _EMAIL_FORMAT_PROMPT_STEPS,
     _NON_NEGOTIABLE_CONSTRAINTS,
     _SYSTEM_PROMPTS,
     AgenticPromptService,
@@ -22,10 +25,19 @@ from vocalance.app.services.storage.storage_models import AgenticPrompt, Agentic
 
 
 def test_shipped_prompts_share_non_negotiable_constraints():
-    shipped = [_DEFAULT_PROMPT, *(spec.text for spec in _SYSTEM_PROMPTS)]
-    for prompt_text in shipped:
-        assert _NON_NEGOTIABLE_CONSTRAINTS in prompt_text
-        assert "Your only task" in prompt_text
+    all_steps = [
+        *_DEFAULT_PROMPT_STEPS,
+        *(step for spec in _SYSTEM_PROMPTS for step in spec.steps),
+    ]
+    for step_text in all_steps:
+        assert _NON_NEGOTIABLE_CONSTRAINTS in step_text
+        assert "Your only task" in step_text
+
+
+def test_shipped_prompts_are_split_into_sequential_steps():
+    assert len(_DEFAULT_PROMPT_STEPS) == 2
+    assert len(_EMAIL_FORMAT_PROMPT_STEPS) == 2
+    assert len(_CLARITY_FORMAT_PROMPT_STEPS) == 3
 
 
 def test_clarity_allows_reorder_default_does_not():
@@ -43,11 +55,122 @@ def test_default_and_clarity_share_numbers_and_differ_on_fidelity():
 
 
 def test_shipped_prompts_avoid_semicolons_and_em_dashes():
-    shipped = [_DEFAULT_PROMPT, *(spec.text for spec in _SYSTEM_PROMPTS)]
-    for prompt_text in shipped:
-        assert ";" not in prompt_text
-        assert "—" not in prompt_text
-        assert "–" not in prompt_text
+    all_steps = [
+        *_DEFAULT_PROMPT_STEPS,
+        *(step for spec in _SYSTEM_PROMPTS for step in spec.steps),
+    ]
+    for step_text in all_steps:
+        assert ";" not in step_text
+        assert "—" not in step_text
+        assert "–" not in step_text
+
+
+def test_agentic_prompt_backward_compat_single_text_and_multi_step():
+    legacy = AgenticPrompt(id="p1", text="  single step  ", name="Legacy", created_at=datetime.now().isoformat())
+    assert legacy.get_steps() == ["single step"]
+    assert legacy.steps == ["single step"]
+
+    multi = AgenticPrompt(
+        id="p2",
+        name="Multi",
+        steps=["  step one  ", "", "  step two  "],
+        created_at=datetime.now().isoformat(),
+    )
+    assert multi.get_steps() == ["step one", "step two"]
+    assert "step one" in multi.text and "step two" in multi.text
+
+
+async def test_add_edit_and_select_multi_step_instruction(agentic_prompt_service):
+    pid = await agentic_prompt_service.add_prompt(name="Pipeline", steps=["  clean  ", "  format  "])
+    added = next(p for p in agentic_prompt_service.get_all_prompts() if p.id == pid)
+    assert added.get_steps() == ["clean", "format"]
+
+    assert agentic_prompt_service.set_current_prompt(pid) is True
+    assert agentic_prompt_service.get_prompt_steps_for_inference() == ["clean", "format"]
+
+    assert await agentic_prompt_service.edit_prompt(pid, "Pipeline v2", steps=["one", "two", "three"]) is True
+    edited = next(p for p in agentic_prompt_service.get_all_prompts() if p.id == pid)
+    assert edited.name == "Pipeline v2"
+    assert edited.get_steps() == ["one", "two", "three"]
+
+
+async def test_llm_service_runs_sequential_steps_with_single_load(llm_service, monkeypatch):
+    load_count = 0
+    dispose_count = 0
+    seen_inputs = []
+
+    monkeypatch.setattr(llm_service.model_downloader, "model_bundle_complete", lambda _fns: True)
+    monkeypatch.setattr(llm_service.model_downloader, "get_model_path", lambda _fn: __file__)
+
+    def fake_load(_path, _spec):
+        nonlocal load_count
+        load_count += 1
+        return object()
+
+    async def fake_dispose():
+        nonlocal dispose_count
+        dispose_count += 1
+
+    async def fake_stream(messages, stop=None):
+        user_msg = messages[1]["content"]
+        seen_inputs.append(user_msg)
+        if "STEP_ONE" in user_msg:
+            yield "after step one"
+        elif "STEP_TWO" in user_msg:
+            yield "after step two"
+        else:
+            yield "unexpected"
+
+    monkeypatch.setattr(llm_service, "load_model", fake_load)
+    monkeypatch.setattr(llm_service, "dispose_loaded_model", fake_dispose)
+    monkeypatch.setattr(llm_service, "generate_streaming", fake_stream)
+
+    result = await llm_service.process_dictation_streaming(
+        raw_text="raw speech",
+        agentic_prompt="STEP_ONE\n\nSTEP_TWO",
+        stream_session_id="sess-1",
+        prompt_steps=["STEP_ONE", "STEP_TWO"],
+    )
+
+    assert result == "after step two"
+    assert load_count == 1
+    assert dispose_count == 1
+    assert len(seen_inputs) == 2
+    assert "raw speech" in seen_inputs[0]
+    assert "after step one" in seen_inputs[1]
+
+
+async def test_llm_service_runs_sequential_steps_on_local_endpoint(llm_service, monkeypatch):
+    from vocalance.app.services.dictation_flow.llm import llm_service as llm_service_mod
+
+    llm_service.config.llm.provider = "local_endpoint"
+    llm_service.config.llm.local_endpoint_base_url = "http://127.0.0.1:11434/v1"
+    llm_service.config.llm.local_endpoint_model = "local-test-model"
+
+    calls = []
+
+    def fake_chat_completions_sync(base_url, model, messages, max_tokens, timeout_sec, stop):
+        user_msg = messages[1]["content"]
+        calls.append(user_msg)
+        if "FIRST" in user_msg:
+            return "cleaned text"
+        if "SECOND" in user_msg:
+            return "formatted text"
+        return "unexpected"
+
+    monkeypatch.setattr(llm_service_mod, "chat_completions_sync", fake_chat_completions_sync)
+
+    result = await llm_service.process_dictation_streaming(
+        raw_text="uh raw text",
+        agentic_prompt="FIRST\n\nSECOND",
+        stream_session_id="sess-2",
+        prompt_steps=["FIRST", "SECOND"],
+    )
+
+    assert result == "formatted text"
+    assert len(calls) == 2
+    assert "uh raw text" in calls[0]
+    assert "cleaned text" in calls[1]
 
 
 async def test_initialize_creates_single_default(agentic_prompt_service):

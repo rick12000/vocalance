@@ -41,16 +41,44 @@ class GridClickEvent(BaseModel):
 
 
 class AgenticPrompt(BaseModel):
-    """Agentic prompt configuration."""
+    """Agentic instruction configuration containing one or more sequential prompt steps."""
 
     id: str
-    text: str = Field(..., max_length=MAX_PROMPT_TEXT_LENGTH)
+    text: str = Field(default="", max_length=MAX_PROMPT_TEXT_LENGTH)
+    steps: List[str] = Field(default_factory=list, description="Ordered prompt steps executed sequentially")
     name: str = Field(..., max_length=200)
     created_at: str
     is_default: bool = False
     system_key: Optional[str] = None
     system_canonical_name: Optional[str] = None
     system_canonical_text: Optional[str] = None
+    system_canonical_steps: Optional[List[str]] = None
+
+    @model_validator(mode="after")
+    def normalize_steps_and_text(self) -> "AgenticPrompt":
+        cleaned_steps = [step.strip() for step in self.steps if step and step.strip()]
+        for idx, step in enumerate(cleaned_steps):
+            if len(step) > MAX_PROMPT_TEXT_LENGTH:
+                raise ValueError(f"Prompt step {idx + 1} exceeds {MAX_PROMPT_TEXT_LENGTH} characters")
+
+        if cleaned_steps:
+            self.steps = cleaned_steps
+            joined = "\n\n".join(cleaned_steps)
+            self.text = joined[:MAX_PROMPT_TEXT_LENGTH]
+        elif self.text.strip():
+            trimmed = self.text.strip()
+            self.text = trimmed
+            self.steps = [trimmed]
+        else:
+            self.steps = []
+        return self
+
+    def get_steps(self) -> List[str]:
+        """Return ordered non-empty prompt steps for sequential execution."""
+        if self.steps:
+            return list(self.steps)
+        trimmed = self.text.strip()
+        return [trimmed] if trimmed else []
 
 
 class MarksData(StorageData):

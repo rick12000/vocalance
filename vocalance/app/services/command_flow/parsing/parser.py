@@ -87,23 +87,6 @@ def is_repeatable_command(command: BaseCommand) -> bool:
     return isinstance(command, GridShowCommand) and command.click_mode == "click"
 
 
-def recover_trailing_command(
-    normalized: str,
-    triggers: CommandParserTriggers,
-    action_map: Dict[str, object],
-) -> Optional[tuple[str, BaseCommand]]:
-    """Recover an exact command suffix when a stray leading word caused no-match."""
-    words = normalized.split()
-    for split_idx in range(1, len(words)):
-        suffix = " ".join(words[split_idx:])
-        if suffix not in action_map:
-            continue
-        recovered = parse_full_command_text(suffix, triggers, action_map)
-        if isinstance(recovered, BaseCommand):
-            return suffix, recovered
-    return None
-
-
 class CentralizedCommandParser(Service):
     """Orchestrates text → command: min interval gate, pause gate, one action-map load, parse pipeline, publish."""
 
@@ -149,18 +132,6 @@ class CentralizedCommandParser(Service):
             normalized = text.lower().strip()
             action_map = await load_action_map(self.storage)
             parsed = parse_full_command_text(normalized, self.triggers, action_map)
-
-            if not isinstance(parsed, BaseCommand):
-                recovered_match = recover_trailing_command(
-                    normalized=normalized,
-                    triggers=self.triggers,
-                    action_map=action_map,
-                )
-                if recovered_match is not None:
-                    suffix, recovered_command = recovered_match
-                    logger.info("[PARSER] recovered trailing command %r -> %r", normalized, suffix)
-                    normalized = suffix
-                    parsed = recovered_command
 
             if isinstance(parsed, BaseCommand):
                 if self.pause_state_manager and not isinstance(parsed, ResumeCommand):

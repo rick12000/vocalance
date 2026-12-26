@@ -245,16 +245,21 @@ class DictationLlmRuntime:
 
     async def start_processing(self, llm_session: LLMSession) -> None:
         sid = llm_session.session_id
+        prompt_steps = llm_session.prompt_steps or None
         if llm_session.clipboard_text is not None:
             await self.coordinator.llm_service.process_amend_streaming(
                 llm_session.clipboard_text,
                 llm_session.raw_text,
                 llm_session.agentic_prompt,
                 stream_session_id=sid,
+                prompt_steps=prompt_steps,
             )
         else:
             await self.coordinator.llm_service.process_dictation_streaming(
-                llm_session.raw_text, llm_session.agentic_prompt, stream_session_id=sid
+                llm_session.raw_text,
+                llm_session.agentic_prompt,
+                stream_session_id=sid,
+                prompt_steps=prompt_steps,
             )
 
     async def cleanup_session(self) -> None:
@@ -573,14 +578,17 @@ class DictationCoordinator(Service):
                         else "Follow the spoken instructions when transforming the text."
                     )
                     if self.agentic_service is not None:
-                        agentic_prompt = self.agentic_service.get_prompt_for_inference()
+                        prompt_steps = self.agentic_service.get_prompt_steps_for_inference()
+                        agentic_prompt = "\n\n".join(prompt_steps)
                     else:
+                        prompt_steps = [default_prompt]
                         agentic_prompt = default_prompt
                     llm_session_id = str(uuid.uuid4())
                     self.pending_llm_session = LLMSession(
                         session_id=llm_session_id,
                         raw_text=final_text,
                         agentic_prompt=agentic_prompt,
+                        prompt_steps=prompt_steps,
                         clipboard_text=self.amend_clipboard_snapshot if session.mode == DictationMode.AMEND else None,
                     )
             else:
@@ -598,6 +606,7 @@ class DictationCoordinator(Service):
                 LLMProcessingStartedEvent(
                     raw_text=final_text,
                     agentic_prompt=self.pending_llm_session.agentic_prompt,
+                    prompt_steps=list(self.pending_llm_session.prompt_steps),
                     session_id=self.pending_llm_session.session_id,
                 )
             )

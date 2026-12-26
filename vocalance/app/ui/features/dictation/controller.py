@@ -89,15 +89,18 @@ class QtDictationController(QtBaseController):
     def on_llm_failed(self, failed: LLMProcessingFailedEvent) -> None:
         self.llm_processing_failed.emit(failed.error_message, failed.original_text)
 
-    def add_prompt(self, name: str, prompt_text: str) -> bool:
+    def add_prompt(self, name: str, prompt_text: str = "", steps: Optional[List[str]] = None) -> bool:
         if not name.strip():
-            self.notify_status("Please enter a prompt name.", True)
+            self.notify_status("Please enter an instruction name.", True)
             return False
-        if not prompt_text.strip():
-            self.notify_status("Please enter prompt instructions.", True)
+        normalized_steps = [s.strip() for s in (steps or []) if s and s.strip()]
+        if not normalized_steps and prompt_text.strip():
+            normalized_steps = [prompt_text.strip()]
+        if not normalized_steps:
+            self.notify_status("Please enter at least one prompt step.", True)
             return False
-        self.prompt_ui("add", name=name, prompt_text=prompt_text)
-        self.notify_status(f"Added custom prompt: {name}")
+        self.prompt_ui("add", name=name, prompt_text="\n\n".join(normalized_steps), steps=normalized_steps)
+        self.notify_status(f"Added custom instruction: {name}")
         return True
 
     def select_prompt(self, prompt_id: str) -> None:
@@ -123,19 +126,22 @@ class QtDictationController(QtBaseController):
         self.notify_status(f"Deleted prompt: {prompt_name}")
         return True
 
-    def edit_prompt(self, prompt_id: str, name: str, text: str) -> bool:
+    def edit_prompt(self, prompt_id: str, name: str, text: str = "", steps: Optional[List[str]] = None) -> bool:
         if not name.strip():
-            self.notify_status("Please enter a prompt name.", True)
+            self.notify_status("Please enter an instruction name.", True)
             return False
-        if not text.strip():
-            self.notify_status("Please enter prompt instructions.", True)
+        normalized_steps = [s.strip() for s in (steps or []) if s and s.strip()]
+        if not normalized_steps and text.strip():
+            normalized_steps = [text.strip()]
+        if not normalized_steps:
+            self.notify_status("Please enter at least one prompt step.", True)
             return False
         prompt = self._find_prompt_data(prompt_id)
         if prompt is not None and prompt.get("is_default", False):
-            self.notify_status("The default prompt cannot be edited.", True)
+            self.notify_status("The default instruction cannot be edited.", True)
             return False
-        self.prompt_ui("edit", prompt_id=prompt_id, name=name, text=text)
-        self.notify_status(f"Updated prompt: {name}")
+        self.prompt_ui("edit", prompt_id=prompt_id, name=name, text="\n\n".join(normalized_steps), steps=normalized_steps)
+        self.notify_status(f"Updated instruction: {name}")
         return True
 
     def refresh_prompts(self) -> None:

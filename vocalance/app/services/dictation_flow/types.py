@@ -41,4 +41,5 @@ class LLMSession(BaseModel):
     session_id: str
     raw_text: str
     agentic_prompt: str
+    prompt_steps: list[str] = Field(default_factory=list)
     clipboard_text: str | None = None

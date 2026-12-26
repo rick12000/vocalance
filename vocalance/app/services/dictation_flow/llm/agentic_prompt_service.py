@@ -24,35 +24,72 @@ _NON_NEGOTIABLE_CONSTRAINTS = "### Non-negotiable\n\n" f"1. {_OUTPUT_ONLY_RULE}\
 
 _NUMBERS_AND_DATES_BRIEF = "Convert spoken or messy numbers and dates to digits or Month Day, Year when the meaning is clear.\n"
 
-_DEFAULT_PROMPT = (
-    "You clean up speech-to-text. High-fidelity pass. Keep the user's wording, meaning, tone, detail, and "
-    "the order of ideas.\n\n"
-    f"{_NON_NEGOTIABLE_CONSTRAINTS}"
-    "### Your only task\n\n"
-    "Fix obvious transcription errors, punctuation, and capitalization. Use bullet points or a numbered list "
-    "when the dictation lists parallel items or steps. Use paragraphs on long runs. "
-    f"{_NUMBERS_AND_DATES_BRIEF}"
-    "Do not summarize, change style, or reorder ideas.\n"
-)
+_DEFAULT_PROMPT_STEPS: List[str] = [
+    (
+        "You clean up speech-to-text. High-fidelity pass. Keep the user's wording, meaning, tone, detail, and "
+        "the order of ideas.\n\n"
+        f"{_NON_NEGOTIABLE_CONSTRAINTS}"
+        "### Your only task\n\n"
+        "Fix obvious transcription errors, punctuation, and capitalization. "
+        "Do not summarize, change style, or reorder ideas.\n"
+    ),
+    (
+        "You format already cleaned speech-to-text without changing wording or meaning.\n\n"
+        f"{_NON_NEGOTIABLE_CONSTRAINTS}"
+        "### Your only task\n\n"
+        f"{_NUMBERS_AND_DATES_BRIEF}"
+        "Break long runs into paragraphs. Use bullet points or a numbered list when the text lists parallel "
+        "items or steps. Keep the user's wording, tone, detail, and order of ideas intact.\n"
+    ),
+]
 
-_EMAIL_FORMAT_PROMPT = (
-    "You turn dictation into a professional email. Keep every fact, request, and commitment.\n\n"
-    f"{_NON_NEGOTIABLE_CONSTRAINTS}"
-    "### Your only task\n\n"
-    "Format as `Dear [Recipient],` body paragraphs, then `Best regards,` and `[Sender]` (keep placeholders if "
-    "names are missing). Rewrite for clear, polite, concise email prose. You may reorder sentences in the body.\n"
-)
+_DEFAULT_PROMPT = "\n\n".join(_DEFAULT_PROMPT_STEPS)
 
-_CLARITY_FORMAT_PROMPT = (
-    "You turn rambling dictation into clear, direct writing. You may reorder and rephrase for clarity.\n\n"
-    f"{_NON_NEGOTIABLE_CONSTRAINTS}"
-    "### Your only task\n\n"
-    "Keep all important facts and the user's position. Cut filler and false starts. Merge, split, or reorder "
-    "sentences for logic. State the main point early when the dictation buries it. Actively structure the output. "
-    "Put parallel ideas in bullet points. Use numbered lists for sequences. Break long text into paragraphs. "
-    f"{_NUMBERS_AND_DATES_BRIEF}"
-    "Do not invent facts.\n"
-)
+_EMAIL_FORMAT_PROMPT_STEPS: List[str] = [
+    (
+        "You clean up dictated speech that will become an email. Keep every fact, request, and commitment.\n\n"
+        f"{_NON_NEGOTIABLE_CONSTRAINTS}"
+        "### Your only task\n\n"
+        "Fix obvious transcription errors, punctuation, and capitalization. Cut filler words and false starts "
+        "without dropping any facts, requests, or commitments.\n"
+    ),
+    (
+        "You turn cleaned dictation into a professional email. Keep every fact, request, and commitment.\n\n"
+        f"{_NON_NEGOTIABLE_CONSTRAINTS}"
+        "### Your only task\n\n"
+        "Format as `Dear [Recipient],` body paragraphs, then `Best regards,` and `[Sender]` (keep placeholders if "
+        "names are missing). Rewrite for clear, polite, concise email prose. You may reorder sentences in the body.\n"
+    ),
+]
+
+_EMAIL_FORMAT_PROMPT = "\n\n".join(_EMAIL_FORMAT_PROMPT_STEPS)
+
+_CLARITY_FORMAT_PROMPT_STEPS: List[str] = [
+    (
+        "You clean up rambling dictation. Keep all important facts and the user's position.\n\n"
+        f"{_NON_NEGOTIABLE_CONSTRAINTS}"
+        "### Your only task\n\n"
+        "Fix obvious transcription errors, punctuation, and capitalization. Cut filler and false starts. "
+        "Do not invent facts.\n"
+    ),
+    (
+        "You revise cleaned dictation for clarity and directness. You may reorder and rephrase for clarity.\n\n"
+        f"{_NON_NEGOTIABLE_CONSTRAINTS}"
+        "### Your only task\n\n"
+        "Merge, split, or reorder sentences for logic. State the main point early when the text buries it. "
+        "Keep all important facts and the user's position. Do not invent facts.\n"
+    ),
+    (
+        "You apply final formatting to clear prose without dropping facts or changing the user's position.\n\n"
+        f"{_NON_NEGOTIABLE_CONSTRAINTS}"
+        "### Your only task\n\n"
+        f"{_NUMBERS_AND_DATES_BRIEF}"
+        "Actively structure the output. Put parallel ideas in bullet points. Use numbered lists for sequences. "
+        "Break long text into paragraphs. Do not invent facts.\n"
+    ),
+]
+
+_CLARITY_FORMAT_PROMPT = "\n\n".join(_CLARITY_FORMAT_PROMPT_STEPS)
 
 _DEFAULT_PROMPT_NAME = "Default Formatter"
 
@@ -60,17 +97,30 @@ _DEFAULT_PROMPT_NAME = "Default Formatter"
 class _SystemPromptSpec(NamedTuple):
     key: str
     name: str
-    text: str
+    steps: List[str]
+
+    @property
+    def text(self) -> str:
+        return "\n\n".join(self.steps)
 
 
 _SYSTEM_PROMPTS: List[_SystemPromptSpec] = [
-    _SystemPromptSpec(key="email_format", name="Email Formatter", text=_EMAIL_FORMAT_PROMPT),
-    _SystemPromptSpec(key="clarity_format", name="Clear Formatter", text=_CLARITY_FORMAT_PROMPT),
+    _SystemPromptSpec(key="email_format", name="Email Formatter", steps=_EMAIL_FORMAT_PROMPT_STEPS),
+    _SystemPromptSpec(key="clarity_format", name="Clear Formatter", steps=_CLARITY_FORMAT_PROMPT_STEPS),
 ]
 
 
+def _normalize_steps(text: str = "", steps: Optional[List[str]] = None) -> List[str]:
+    if steps:
+        cleaned = [step.strip() for step in steps if step and step.strip()]
+        if cleaned:
+            return cleaned
+    trimmed = (text or "").strip()
+    return [trimmed] if trimmed else []
+
+
 class AgenticPromptService(Service):
-    """CRUD and current selection for agentic prompts persisted via ``StorageService``."""
+    """CRUD and current selection for multi-step agentic instructions persisted via ``StorageService``."""
 
     def __init__(self, event_bus: EventBus, config: GlobalAppConfig, storage: StorageService) -> None:
         super().__init__(event_bus)
@@ -78,20 +128,21 @@ class AgenticPromptService(Service):
         self.storage = storage
         self.prompts: Dict[str, AgenticPrompt] = {}
         self.current_prompt_id: Optional[str] = None
-        self.default_prompt_text = _DEFAULT_PROMPT
+        self.default_prompt_steps: List[str] = list(_DEFAULT_PROMPT_STEPS)
+        self.default_prompt_text = "\n\n".join(self.default_prompt_steps)
         self.subscribe(AgenticPromptUiOperationEvent, self.handle_agentic_prompt_ui_operation)
 
     async def handle_agentic_prompt_ui_operation(self, event: AgenticPromptUiOperationEvent) -> None:
         op = event.op
         if op == "add":
-            await self.add_prompt(event.prompt_text, event.name)
+            await self.add_prompt(event.prompt_text, event.name, steps=event.steps or None)
         elif op == "select":
             self.set_current_prompt(event.prompt_id)
             await self.publish_state()
         elif op == "delete":
             await self.delete_prompt(event.prompt_id)
         elif op == "edit":
-            await self.edit_prompt(event.prompt_id, event.name, event.text)
+            await self.edit_prompt(event.prompt_id, event.name, event.text, steps=event.steps or None)
         elif op == "publish_state":
             await self.publish_state()
 
@@ -113,14 +164,23 @@ class AgenticPromptService(Service):
             self.prompts[default_id] = AgenticPrompt(
                 id=default_id,
                 text=self.default_prompt_text,
+                steps=list(self.default_prompt_steps),
                 name=_DEFAULT_PROMPT_NAME,
                 created_at=datetime.now().isoformat(),
                 is_default=True,
             )
             await self.save_prompts()
-        elif existing.name != _DEFAULT_PROMPT_NAME or existing.text != self.default_prompt_text:
+        elif (
+            existing.name != _DEFAULT_PROMPT_NAME
+            or existing.text != self.default_prompt_text
+            or existing.get_steps() != self.default_prompt_steps
+        ):
             self.prompts[existing.id] = existing.model_copy(
-                update={"name": _DEFAULT_PROMPT_NAME, "text": self.default_prompt_text}
+                update={
+                    "name": _DEFAULT_PROMPT_NAME,
+                    "text": self.default_prompt_text,
+                    "steps": list(self.default_prompt_steps),
+                }
             )
             await self.save_prompts()
 
@@ -134,35 +194,49 @@ class AgenticPromptService(Service):
                 self.prompts[prompt_id] = AgenticPrompt(
                     id=prompt_id,
                     text=spec.text,
+                    steps=list(spec.steps),
                     name=spec.name,
                     created_at=datetime.now().isoformat(),
                     is_default=False,
                     system_key=spec.key,
                     system_canonical_name=spec.name,
                     system_canonical_text=spec.text,
+                    system_canonical_steps=list(spec.steps),
                 )
                 changed = True
             else:
                 name_is_unmodified = existing.system_canonical_name is None or existing.name == existing.system_canonical_name
-                text_is_canonical = existing.system_canonical_text is None or existing.text == existing.system_canonical_text
+                canonical_steps = (
+                    existing.system_canonical_steps
+                    if existing.system_canonical_steps is not None
+                    else ([existing.system_canonical_text] if existing.system_canonical_text else None)
+                )
+                steps_are_canonical = canonical_steps is None or existing.get_steps() == canonical_steps
                 needs_name_update = name_is_unmodified and existing.name != spec.name
-                needs_text_update = text_is_canonical and existing.text != spec.text
-                if needs_name_update or needs_text_update:
-                    updates: Dict[str, str] = {}
+                needs_steps_update = steps_are_canonical and existing.get_steps() != spec.steps
+                if needs_name_update or needs_steps_update:
+                    updates: Dict[str, object] = {}
                     if needs_name_update:
                         updates["name"] = spec.name
                         updates["system_canonical_name"] = spec.name
-                    if needs_text_update:
+                    if needs_steps_update:
                         updates["text"] = spec.text
+                        updates["steps"] = list(spec.steps)
                         updates["system_canonical_text"] = spec.text
+                        updates["system_canonical_steps"] = list(spec.steps)
                     self.prompts[existing.id] = existing.model_copy(update=updates)
                     changed = True
-                elif existing.system_canonical_name is None:
-                    self.prompts[existing.id] = existing.model_copy(update={"system_canonical_name": existing.name})
-                    changed = True
-                elif existing.system_canonical_text is None:
-                    self.prompts[existing.id] = existing.model_copy(update={"system_canonical_text": existing.text})
-                    changed = True
+                else:
+                    updates = {}
+                    if existing.system_canonical_name is None:
+                        updates["system_canonical_name"] = existing.name
+                    if existing.system_canonical_text is None:
+                        updates["system_canonical_text"] = existing.text
+                    if existing.system_canonical_steps is None:
+                        updates["system_canonical_steps"] = list(canonical_steps or existing.get_steps())
+                    if updates:
+                        self.prompts[existing.id] = existing.model_copy(update=updates)
+                        changed = True
         if changed:
             await self.save_prompts()
 
@@ -172,11 +246,15 @@ class AgenticPromptService(Service):
                 return prompt
         return None
 
-    async def add_prompt(self, text: str, name: str) -> Optional[str]:
+    async def add_prompt(self, text: str = "", name: str = "", steps: Optional[List[str]] = None) -> Optional[str]:
+        normalized_steps = _normalize_steps(text=text, steps=steps)
+        if not normalized_steps:
+            return None
         prompt_id = str(uuid.uuid4())
         self.prompts[prompt_id] = AgenticPrompt(
             id=prompt_id,
-            text=text.strip(),
+            text="\n\n".join(normalized_steps),
+            steps=normalized_steps,
             name=name.strip(),
             created_at=datetime.now().isoformat(),
             is_default=False,
@@ -199,13 +277,22 @@ class AgenticPromptService(Service):
         await self.publish_state()
         return True
 
-    async def edit_prompt(self, prompt_id: str, name: str, text: str) -> bool:
+    async def edit_prompt(self, prompt_id: str, name: str, text: str = "", steps: Optional[List[str]] = None) -> bool:
         if prompt_id not in self.prompts:
             return False
         prompt = self.prompts[prompt_id]
         if prompt.is_default:
             return False
-        self.prompts[prompt_id] = prompt.model_copy(update={"name": name.strip(), "text": text.strip()})
+        normalized_steps = _normalize_steps(text=text, steps=steps)
+        if not normalized_steps:
+            return False
+        self.prompts[prompt_id] = prompt.model_copy(
+            update={
+                "name": name.strip(),
+                "text": "\n\n".join(normalized_steps),
+                "steps": normalized_steps,
+            }
+        )
         await self.save_prompts()
         await self.publish_state()
         return True
@@ -219,20 +306,27 @@ class AgenticPromptService(Service):
     def get_current_prompt(self) -> Optional[str]:
         return self.get_prompt_for_inference()
 
-    def get_prompt_for_inference(self) -> str:
+    def get_prompt_steps_for_inference(self) -> List[str]:
         current = self.get_current_prompt_data()
         if current is None:
-            return self.default_prompt_text
+            return list(self.default_prompt_steps)
         if current.is_default:
-            return self.default_prompt_text
+            return list(self.default_prompt_steps)
         if current.system_key:
             spec = next((s for s in _SYSTEM_PROMPTS if s.key == current.system_key), None)
             if spec is not None:
-                canonical = current.system_canonical_text
-                if canonical is None or current.text == canonical:
-                    return spec.text
-        text = current.text.strip()
-        return text if text else self.default_prompt_text
+                canonical_steps = (
+                    current.system_canonical_steps
+                    if current.system_canonical_steps is not None
+                    else ([current.system_canonical_text] if current.system_canonical_text else None)
+                )
+                if canonical_steps is None or current.get_steps() == canonical_steps:
+                    return list(spec.steps)
+        steps = current.get_steps()
+        return steps if steps else list(self.default_prompt_steps)
+
+    def get_prompt_for_inference(self) -> str:
+        return "\n\n".join(self.get_prompt_steps_for_inference())
 
     def get_current_prompt_data(self) -> Optional[AgenticPrompt]:
         if self.current_prompt_id and self.current_prompt_id in self.prompts:
@@ -256,7 +350,9 @@ class AgenticPromptService(Service):
     async def publish_state(self) -> None:
         current = self.get_current_prompt_data()
         if current:
-            await self.event_bus.publish(AgenticPromptUpdatedEvent(prompt=current.text, prompt_id=current.id))
+            await self.event_bus.publish(
+                AgenticPromptUpdatedEvent(prompt=current.text, prompt_id=current.id, steps=current.get_steps())
+            )
         await self.event_bus.publish(AgenticPromptListUpdatedEvent(prompts=[p.model_dump() for p in self.prompts.values()]))
 
     async def shutdown(self) -> None:

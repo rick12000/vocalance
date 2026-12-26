@@ -5,8 +5,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QMessageBox, QPushButton, QRadioButton, QStackedWidget, QVBoxLayout, QWidget
 
 from vocalance.app.ui.components.buttons import DeleteButton, PrimaryButton
-from vocalance.app.ui.components.dialogs import PromptEditDialog
-from vocalance.app.ui.components.inputs import ExpandableTextArea, TextInput
+from vocalance.app.ui.components.dialogs import PromptEditDialog, PromptStepsEditor
+from vocalance.app.ui.components.inputs import TextInput
 from vocalance.app.ui.components.labels import BodyLabel, SmallLabel
 from vocalance.app.ui.components.layouts import (
     BaseContainer,
@@ -111,7 +111,7 @@ class QtPromptsSubView(QWidget):
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(0)
 
-        self.layout_widget = TwoColumnLayout("Add Custom Prompt", "Manage Prompts", self)
+        self.layout_widget = TwoColumnLayout("Add Custom Instruction", "Manage Instructions", self)
         main_layout.addWidget(self.layout_widget, stretch=1)
 
         # Setup panels
@@ -121,26 +121,25 @@ class QtPromptsSubView(QWidget):
     def setup_add_prompt_form(self) -> None:
         content = self.layout_widget.left_content
 
-        # Prompt title input
-        prompt_title_label = BodyLabel("Prompt Title:")
+        # Instruction title input
+        prompt_title_label = BodyLabel("Instruction Title:")
         content.add(prompt_title_label)
         self.title_entry = TextInput(placeholder="e.g. Email Formatting")
         content.add(self.title_entry)
 
-        # Prompt instructions
-        prompt_instructions_label = BodyLabel("Prompt Instructions:")
+        # Sequential prompt steps
+        prompt_instructions_label = BodyLabel("Sequential Prompts:")
         content.add(prompt_instructions_label)
-        self.prompt_textbox = ExpandableTextArea(
-            placeholder="e.g. Format as an email. Start with 'Dear [Recipient Name],' and end with 'Best, Jim.' Adopt a professional tone and style."
+
+        self.steps_editor = PromptStepsEditor(
+            placeholder="e.g. Fix transcription errors, punctuation, and capitalization. Keep original wording."
         )
-        content.add(self.prompt_textbox)
+        content.add(self.steps_editor, stretch=1)
 
         # Add button
-        self.add_prompt_btn = PrimaryButton(text="Add Prompt")
+        self.add_prompt_btn = PrimaryButton(text="Add Instruction")
         self.add_prompt_btn.clicked.connect(self.on_add_prompt_clicked)
         content.add(self.add_prompt_btn)
-
-        content.add_stretch()
 
     def setup_manage_prompts_panel(self) -> None:
         content = self.layout_widget.right_content
@@ -193,6 +192,16 @@ class QtPromptsSubView(QWidget):
 
         self.prompts_list_layout.addStretch()
 
+    @staticmethod
+    def _prompt_steps_for_display(prompt_data: Dict[str, Any]) -> List[str]:
+        steps = prompt_data.get("steps")
+        if isinstance(steps, list):
+            cleaned = [str(step).strip() for step in steps if str(step).strip()]
+            if cleaned:
+                return cleaned
+        text = str(prompt_data.get("text", "")).strip()
+        return [text] if text else []
+
     def create_prompt_item(self, prompt_data: Dict[str, Any]) -> None:
         # Create item widget
         item_widget = TransparentWidget()
@@ -215,18 +224,31 @@ class QtPromptsSubView(QWidget):
         self.prompt_radio_buttons[prompt_id] = radio
         item_layout.addWidget(radio)
 
-        # Prompt name label
-        name_label = SmallLabel(prompt_data.get("name", "Unnamed"), color=theme.config.text.medium)
-        item_layout.addWidget(name_label, 1)
+        # Instruction name + sequential step summary
+        text_col = QVBoxLayout()
+        text_col.setContentsMargins(0, 0, 0, 0)
+        text_col.setSpacing(2)
 
-        # Edit button
-        edit_btn = PrimaryButton(text="Edit")
+        name_label = SmallLabel(prompt_data.get("name", "Unnamed"), color=theme.config.text.medium)
+        text_col.addWidget(name_label)
+
+        steps = self._prompt_steps_for_display(prompt_data)
+        step_count = len(steps) if steps else 1
+        step_text = "1 step" if step_count == 1 else f"{step_count} steps"
+        step_count_label = SmallLabel(step_text, color=theme.config.text.medium)
+        text_col.addWidget(step_count_label)
+
+        item_layout.addLayout(text_col, 1)
+
+        # Edit / View button
+        is_default = bool(prompt_data.get("is_default", False))
+        edit_btn = PrimaryButton(text="View" if is_default else "Edit")
         edit_btn.setFixedWidth(theme.config.components.button_action_width - 10)
         edit_btn.clicked.connect(lambda checked, p=prompt_data: self.on_edit_prompt(p))
         item_layout.addWidget(edit_btn)
 
         # Delete button
-        is_protected = prompt_data.get("is_default", False) or bool(prompt_data.get("system_key"))
+        is_protected = is_default or bool(prompt_data.get("system_key"))
         delete_btn = DeleteButton(
             command=lambda checked, pid=prompt_data.get("id"): self.on_delete_prompt(pid) if not is_protected else None
         )
@@ -241,38 +263,40 @@ class QtPromptsSubView(QWidget):
 
     def on_add_prompt_clicked(self) -> None:
         title = self.title_entry.text().strip()
-        prompt_text = self.prompt_textbox.text().strip()
+        steps = self.steps_editor.get_steps()
 
         if not title:
-            QMessageBox.warning(self, "Validation Error", "Please enter a title for the prompt.")
+            QMessageBox.warning(self, "Validation Error", "Please enter a title for the instruction.")
             return
 
-        if not prompt_text:
-            QMessageBox.warning(self, "Validation Error", "Please enter prompt instructions.")
+        if not steps:
+            QMessageBox.warning(self, "Validation Error", "Please enter at least one prompt step.")
             return
 
         if not self.controller:
             QMessageBox.critical(self, "Error", "Controller not initialized.")
             return
 
-        if self.controller.add_prompt(title, prompt_text):
+        if self.controller.add_prompt(title, steps=steps):
             self.title_entry.clear()
-            self.prompt_textbox.clear()
+            self.steps_editor.clear()
 
     def on_edit_prompt(self, prompt_data: Dict[str, Any]) -> None:
-        if prompt_data.get("is_default", False):
-            QMessageBox.information(self, "Cannot Edit Default Prompt", "The default prompt cannot be edited.")
-            return
-
         if not self.controller:
             self.show_error("Controller not initialized.")
             return
 
-        dialog = PromptEditDialog(prompt_data, self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        is_default = bool(prompt_data.get("is_default", False))
+        dialog = PromptEditDialog(prompt_data, self, read_only=is_default)
+        if dialog.exec() == QDialog.DialogCode.Accepted and not is_default:
             if dialog.result_saved:
-                self.controller.edit_prompt(prompt_data["id"], dialog.new_name, dialog.new_text)
-                self.logger.info(f"Edited prompt: {prompt_data['id']}")
+                self.controller.edit_prompt(
+                    prompt_data["id"],
+                    dialog.new_name,
+                    text=dialog.new_text or "",
+                    steps=dialog.new_steps,
+                )
+                self.logger.info("Edited instruction: %s", prompt_data["id"])
 
     def on_delete_prompt(self, prompt_id: str) -> None:
         if self.controller and self.controller.is_protected_prompt(prompt_id):
