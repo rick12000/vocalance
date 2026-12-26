@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-from typing import Callable, Optional
+from typing import Callable, Sequence
 
 from pydantic import BaseModel, Field
 
 from vocalance.app.events.dictation_events import DictationModifierId
 from vocalance.app.services.dictation_flow.postprocess.coordinator_segment_filters import is_likely_hallucination_fragment
-from vocalance.app.services.dictation_flow.speech_recognition.xasr_engine import SpanText
 
 OPENING_SYMBOLS = "([{<#@$€£"
 SENTENCE_PUNCTUATION = ".,;:!?"
@@ -39,53 +38,14 @@ def join_span(preceding: str, text: str, span: Span) -> str:
     return f"{preceding} {text}"
 
 
-class SpanTranscript:
-    def __init__(self, format_span: SpanFormatter) -> None:
-        self.format_span = format_span
-        self.reset(modifiers=set())
-
-    def reset(self, modifiers: set[DictationModifierId]) -> None:
-        self.spans: list[Span] = [Span(modifiers=modifiers)]
-        self.closed_spans = 0
-
-    def start_span(self, modifiers: set[DictationModifierId], explicit_modifiers: set[DictationModifierId]) -> None:
-        self.spans.append(Span(modifiers=modifiers, explicit_modifiers=explicit_modifiers))
-
-    def commit(self, committed: SpanText) -> list[str]:
-        finished: list[str] = []
-        for index, text in committed:
-            if is_likely_hallucination_fragment(text):
-                continue
-            finished.extend(self.close_spans(end=index))
-            span = self.spans[index]
-            span.pieces.append(text)
-            if not span.modifiers:
-                finished.append(self.format_span(text, span, "").strip())
-        return [text for text in finished if text]
-
-    def close_spans(self, end: int) -> list[str]:
-        finished: list[str] = []
-        for index in range(self.closed_spans, end):
-            span = self.spans[index]
-            if span.modifiers and span.pieces:
-                finished.append(self.format_span(span.raw_text, span, self.render(end=index)).strip())
-        self.closed_spans = max(self.closed_spans, end)
-        return [text for text in finished if text]
-
-    def preview(self, provisional: SpanText) -> str:
-        pending = dict(provisional)
-        parts: list[str] = []
-        for index in range(self.closed_spans, len(self.spans)):
-            span = self.spans[index]
-            committed = span.raw_text if span.modifiers else ""
-            raw_text = f"{committed} {pending.get(index, '')}".strip()
-            if raw_text and not is_likely_hallucination_fragment(raw_text):
-                parts.append(self.format_span(raw_text, span, self.render(end=index)).strip())
-        return " ".join(part for part in parts if part)
-
-    def render(self, end: Optional[int]) -> str:
-        rendered = ""
-        for span in self.spans[:end]:
-            if span.pieces:
-                rendered = join_span(rendered, self.format_span(span.raw_text, span, rendered), span)
-        return rendered
+def render_spans(spans: Sequence[Span], format_span: SpanFormatter) -> str:
+    """Format and join completed modifier spans in spoken order."""
+    rendered = ""
+    for span in spans:
+        raw = span.raw_text
+        if not raw or is_likely_hallucination_fragment(raw, rendered):
+            continue
+        formatted = format_span(raw, span, rendered)
+        if formatted:
+            rendered = join_span(rendered, formatted, span)
+    return rendered

@@ -14,7 +14,6 @@ from vocalance.app.config.command_types import (
     DictationStartCommand,
     DictationStopCommand,
     DictationTypeCommand,
-    DictationVisualStartCommand,
     ErrorResult,
     ExactMatchCommand,
     GridSelectCommand,
@@ -53,7 +52,6 @@ class CommandParserTriggers(BaseModel):
     dictation_pause_trigger: str
     dictation_type_trigger: str
     dictation_smart_trigger: str
-    dictation_visual_trigger: str
     dictation_amend_trigger: str
 
 
@@ -76,7 +74,6 @@ def build_triggers_from_config(config: GlobalAppConfig) -> CommandParserTriggers
         dictation_pause_trigger=d.pause_trigger.lower(),
         dictation_type_trigger=d.type_trigger.lower(),
         dictation_smart_trigger=d.smart_start_trigger.lower(),
-        dictation_visual_trigger=d.visual_start_trigger.lower(),
         dictation_amend_trigger=d.amend_start_trigger.lower(),
     )
 
@@ -107,8 +104,6 @@ def parse_dictation(normalized_text: str, triggers: CommandParserTriggers) -> Pa
         return DictationTypeCommand()
     if normalized_text == triggers.dictation_smart_trigger:
         return DictationSmartStartCommand()
-    if normalized_text == triggers.dictation_visual_trigger:
-        return DictationVisualStartCommand()
     if normalized_text == triggers.dictation_amend_trigger:
         return DictationAmendStartCommand()
     return NoMatchResult()

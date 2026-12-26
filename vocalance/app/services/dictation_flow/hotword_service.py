@@ -12,7 +12,12 @@ from vocalance.app.events.dictation_events import (
 )
 from vocalance.app.lifecycle.worker import schedule_on_loop
 from vocalance.app.services.base_service import Service
-from vocalance.app.services.dictation_flow.hotwords import HotwordValidationError, parse_hotword_text
+from vocalance.app.services.dictation_flow.hotwords import (
+    HotwordValidationError,
+    apply_hotword_corrections,
+    format_hotwords_prompt_suffix,
+    parse_hotword_text,
+)
 from vocalance.app.services.storage.storage_models import DictationHotwordData
 from vocalance.app.services.storage.storage_service import StorageService
 
@@ -20,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 class DictationHotwordService(Service):
-    """Persists hotwords and exposes the slash-joined string sherpa expects."""
+    """Persists custom dictionary terms/phrases and applies them post-ASR and in LLM prompts."""
 
     def __init__(
         self,
@@ -72,9 +77,13 @@ class DictationHotwordService(Service):
         with self.hotword_lock:
             return list(self.hotwords)
 
-    def stream_hotwords(self) -> str:
-        """Return the saved hotwords joined for ``create_stream``."""
-        return "/".join(self.get_hotwords())
+    def apply_corrections(self, text: str) -> str:
+        """Apply exact case/spelling normalization for saved terms to ``text``."""
+        return apply_hotword_corrections(text, self.get_hotwords())
+
+    def llm_prompt_suffix(self) -> str:
+        """Return the custom dictionary instruction suffix for LLM cleanup prompts."""
+        return format_hotwords_prompt_suffix(self.get_hotwords())
 
     async def save_text(self, text: str) -> bool:
         """Validate ``text``, then replace the stored list. A failure leaves storage unchanged."""

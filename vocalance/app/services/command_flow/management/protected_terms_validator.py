@@ -71,7 +71,6 @@ class ProtectedTermsValidator(Service):
         protected.add(dictation.stop_trigger.lower().strip())
         protected.add(dictation.type_trigger.lower().strip())
         protected.add(dictation.smart_start_trigger.lower().strip())
-        protected.add(dictation.visual_start_trigger.lower().strip())
         protected.add(dictation.amend_start_trigger.lower().strip())
 
         protected.add("pause")

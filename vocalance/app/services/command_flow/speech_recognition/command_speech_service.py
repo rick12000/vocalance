@@ -197,7 +197,6 @@ class CommandSpeechService(Service):
                 triggers.dictation_start_trigger,
                 triggers.dictation_type_trigger,
                 triggers.dictation_smart_trigger,
-                triggers.dictation_visual_trigger,
                 triggers.dictation_amend_trigger,
             }
         )
@@ -225,7 +224,6 @@ class CommandSpeechService(Service):
             triggers.dictation_pause_trigger,
             triggers.dictation_type_trigger,
             triggers.dictation_smart_trigger,
-            triggers.dictation_visual_trigger,
             triggers.dictation_amend_trigger,
         }
         prefixes = compute_strict_prefixes(all_phrases)

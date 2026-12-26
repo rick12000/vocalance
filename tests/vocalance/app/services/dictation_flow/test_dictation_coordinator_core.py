@@ -1,13 +1,21 @@
 import asyncio
 from unittest.mock import AsyncMock
 
+import numpy as np
 import pytest
 from conftest import skip_if_headless
 
 skip_if_headless()
 
-from vocalance.app.services.dictation_flow.dictation_coordinator import DictationSegmentPipeline, substitute_alias_placeholders
+from vocalance.app.events.core_events import AudioChunkCapturedEvent
+from vocalance.app.events.dictation_events import DictationSessionEvent
+from vocalance.app.services.dictation_flow.dictation_coordinator import (
+    DictationSegmentPipeline,
+    TypeSilenceTracker,
+    substitute_alias_placeholders,
+)
 from vocalance.app.services.dictation_flow.span_transcript import Span
+from vocalance.app.services.dictation_flow.speech_recognition.audio_chunker import AudioSpan
 from vocalance.app.services.dictation_flow.types import DictationMode, DictationSession, DictationState
 
 
@@ -15,7 +23,9 @@ from vocalance.app.services.dictation_flow.types import DictationMode, Dictation
     "from_state,to_state",
     [
         (DictationState.IDLE, DictationState.PROCESSING_LLM),
+        (DictationState.IDLE, DictationState.TRANSCRIBING),
         (DictationState.PROCESSING_LLM, DictationState.RECORDING),
+        (DictationState.TRANSCRIBING, DictationState.RECORDING),
         (DictationState.SHUTTING_DOWN, DictationState.IDLE),
         (DictationState.SHUTTING_DOWN, DictationState.RECORDING),
     ],
@@ -31,8 +41,11 @@ def test_set_state_rejects_invalid_transition(dictation_coordinator, from_state,
     [
         (DictationState.IDLE, DictationState.RECORDING),
         (DictationState.IDLE, DictationState.SHUTTING_DOWN),
-        (DictationState.RECORDING, DictationState.PROCESSING_LLM),
-        (DictationState.RECORDING, DictationState.IDLE),
+        (DictationState.RECORDING, DictationState.PAUSED),
+        (DictationState.RECORDING, DictationState.TRANSCRIBING),
+        (DictationState.PAUSED, DictationState.TRANSCRIBING),
+        (DictationState.TRANSCRIBING, DictationState.PROCESSING_LLM),
+        (DictationState.TRANSCRIBING, DictationState.IDLE),
         (DictationState.PROCESSING_LLM, DictationState.IDLE),
     ],
 )
@@ -66,39 +79,74 @@ def test_segment_pipeline_processes_real_text(noop_alias_service):
     assert pipeline.prepare("green type strip", Span(), "") == "green type strip"
 
 
-def test_type_committed_text_is_held_until_stop(dictation_coordinator):
+@pytest.mark.parametrize("mode", [DictationMode.TYPE, DictationMode.HIDDEN])
+def test_stop_batch_transcribes_and_pastes_once(dictation_coordinator, mode):
     coordinator = dictation_coordinator
     coordinator.alias_service.extract_aliases = lambda text: (text, {})
-    coordinator.current_state = DictationState.RECORDING
-    coordinator.current_session = DictationSession(
-        session_id="s",
-        mode=DictationMode.TYPE,
-        start_time=0.0,
-        active_modifiers={"strip", "diminish"},
-    )
-    coordinator.text_service.input_text = AsyncMock()
-    coordinator.asr.transcript.reset({"strip", "diminish"})
-
-    asyncio.run(coordinator.asr.on_transcript([(0, "Hello there.")], []))
-
-    coordinator.text_service.input_text.assert_not_called()
-    assert coordinator.asr.transcript.render(end=None) == "hello there"
-    assert coordinator.current_session.accumulated_text == "hello there"
-
-
-@pytest.mark.parametrize("mode", [DictationMode.TYPE, DictationMode.HIDDEN, DictationMode.VISUAL])
-def test_stop_pastes_the_full_transcript_once(dictation_coordinator, mode):
-    coordinator = dictation_coordinator
-    coordinator.alias_service.extract_aliases = lambda text: (text, {})
+    coordinator.hotword_service.hotwords = ["PostgreSQL"]
     session = DictationSession(session_id="s", mode=mode, start_time=0.0)
-    coordinator.current_state = DictationState.RECORDING
+    coordinator.current_state = DictationState.TRANSCRIBING
     coordinator.current_session = session
-    coordinator.asr.transcript.commit([(0, "hello")])
-    coordinator.asr.halt_streaming_capturer = lambda: [(0, "world")]
+    coordinator.asr.buffer.reset()
+    coordinator.asr.buffer.append_pcm16(np.zeros(16000, dtype=np.int16).tobytes(), 16000)
+    coordinator.asr.transcribe_spans = AsyncMock(return_value="using postgresql today")
     coordinator.text_service.input_text = AsyncMock()
 
-    asyncio.run(coordinator.stop_streaming_mode(session))
+    asyncio.run(coordinator.finalize_recording_session(session))
 
     coordinator.text_service.input_text.assert_awaited_once()
-    assert coordinator.text_service.input_text.await_args.kwargs["text"] == "hello world"
+    assert coordinator.text_service.input_text.await_args.kwargs["text"] == "using PostgreSQL today"
     assert coordinator.current_state == DictationState.IDLE
+    events = [call.args[0] for call in coordinator.event_bus.publish.await_args_list]
+    assert any(isinstance(e, DictationSessionEvent) and e.state == "transcribing" for e in events)
+
+
+def test_smart_mode_passes_hotwords_into_llm_session(dictation_coordinator):
+    coordinator = dictation_coordinator
+    coordinator.alias_service.extract_aliases = lambda text: (text, {})
+    coordinator.hotword_service.hotwords = ["FastAPI", "React Server Components"]
+    session = DictationSession(session_id="s", mode=DictationMode.SMART, start_time=0.0)
+    coordinator.current_state = DictationState.TRANSCRIBING
+    coordinator.current_session = session
+    coordinator.asr.buffer.reset()
+    coordinator.asr.buffer.append_pcm16(np.zeros(16000, dtype=np.int16).tobytes(), 16000)
+    coordinator.asr.transcribe_spans = AsyncMock(return_value="testing fastapi")
+
+    asyncio.run(coordinator.finalize_recording_session(session))
+
+    assert coordinator.current_state == DictationState.PROCESSING_LLM
+    assert coordinator.pending_llm_session is not None
+    assert coordinator.pending_llm_session.raw_text == "testing FastAPI"
+    assert coordinator.pending_llm_session.hotwords == ("FastAPI", "React Server Components")
+
+
+def test_type_silence_tracker_detects_speech_then_silence():
+    tracker = TypeSilenceTracker(sample_rate=16000)
+    quiet = np.zeros(480, dtype=np.int16).tobytes()
+    t = np.arange(480, dtype=np.float32) / 16000.0
+    loud = (np.sin(2.0 * np.pi * 440.0 * t) * 12000.0).astype(np.int16).tobytes()
+
+    for i in range(25):
+        tracker.feed_pcm16(quiet, now=float(i) * 0.03)
+    assert tracker.trailing_silence_seconds(now=1.0) is None
+
+    tracker.feed_pcm16(loud, now=2.0)
+    assert tracker.trailing_silence_seconds(now=2.0) == pytest.approx(0.0)
+    tracker.feed_pcm16(quiet, now=3.5)
+    assert tracker.trailing_silence_seconds(now=3.5) == pytest.approx(1.5)
+
+
+def test_pause_does_not_inject_synthetic_silence(dictation_coordinator):
+    coordinator = dictation_coordinator
+    coordinator.current_state = DictationState.RECORDING
+    coordinator.current_session = DictationSession(session_id="s", mode=DictationMode.HIDDEN, start_time=0.0)
+    coordinator.asr.buffer.reset()
+    chunk = np.ones(1600, dtype=np.int16).tobytes()
+
+    coordinator.asr.feed_audio(chunk, 16000)
+    asyncio.run(coordinator.pause_session())
+    # Audio arriving while paused must be ignored cleanly.
+    coordinator.handle_audio_chunk(AudioChunkCapturedEvent(pcm_bytes=chunk, timestamp=1.0, sample_rate=16000))
+    spans: list[AudioSpan] = coordinator.asr.drain_spans()
+    assert len(spans) == 1
+    assert spans[0].samples.size == 1600

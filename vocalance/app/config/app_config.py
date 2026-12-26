@@ -74,77 +74,89 @@ class AudioConfig(BaseModel):
     device_capture_messages: AudioDeviceCaptureMessages = Field(default_factory=AudioDeviceCaptureMessages)
 
 
-class XASRConfig(BaseModel):
-    """Configuration for the X-ASR sherpa-onnx streaming transducer engine.
+class ParakeetConfig(BaseModel):
+    """Configuration for the offline NVIDIA Parakeet TDT 0.6B v2 ONNX engine (CPU).
 
-    X-ASR uses a 480-ms Zipformer Transducer. When the SentencePiece vocab has been
-    downloaded, decoding is modified beam search so hotwords can bias spellings.
-    Otherwise decoding stays greedy search. The model maintains bounded cached encoder
-    state between 480-ms chunks, giving O(1) per-chunk inference cost regardless of
-    session duration.
-
-    **Stability tuning (controls committed vs. provisional boundary):**
-    - ``stability_window`` (default 2): A word is eligible for commitment once it has appeared
-      at the same position in the hypothesis unchanged for this many consecutive decode cycles.
-    - ``provisional_words`` (default 4): The last N words of the hypothesis are always kept
-      provisional regardless of stability. Prevents committing words that may still change as
-      context arrives.
-
-    **Performance tuning:**
-    - ``num_threads`` (default 2): ONNX Runtime CPU thread count. Benchmark 1/2/4 on target
-      hardware; more threads do not always mean lower latency.
+    Audio is buffered during recording and decoded on stop in disjoint segments
+    split at quiet pauses (never mid-word). Runs via ``sherpa-onnx``
+    ``OfflineRecognizer.from_transducer`` with ``model_type="nemo_transducer"``
+    and ``provider="cpu"``.
     """
 
     model_config = ConfigDict(extra="ignore")
 
     num_threads: int = Field(
-        default=2,
-        ge=1,
-        le=8,
-        description="ONNX Runtime CPU thread count for the transducer encoder.",
+        default=0,
+        ge=0,
+        le=16,
+        description="ONNX Runtime CPU thread count (0 = auto: clamp(cpu_count // 2, 2, 4)).",
     )
-    stability_window: int = Field(
-        default=2,
-        ge=1,
-        le=10,
-        description="Consecutive unchanged hypothesis positions before a word is promoted to committed.",
+    max_segment_seconds: float = Field(
+        default=30.0,
+        ge=10.0,
+        le=35.0,
+        description="Maximum audio duration per decode chunk before splitting at a quiet pause (matches OpenWhispr's 30s cap).",
     )
-    provisional_words: int = Field(
-        default=4,
-        ge=1,
-        le=20,
-        description="Trailing words always kept provisional regardless of stability_window.",
+    pause_search_seconds: float = Field(
+        default=4.0,
+        ge=1.0,
+        le=10.0,
+        description="Trailing search window before max_segment_seconds to locate the quietest split point.",
     )
-    silence_commit_threshold_sec: float = Field(
-        default=20.0,
+    pause_window_ms: int = Field(
+        default=100,
+        ge=50,
+        le=500,
+        description="Minimum contiguous pause length in milliseconds (prevents splitting inside stop consonants).",
+    )
+    pause_energy_ratio: float = Field(
+        default=0.5,
         ge=0.1,
-        le=60.0,
-        description=(
-            "Seconds the full ASR hypothesis must stay unchanged before an interim dictation segment "
-            "is force-finalized (provisional tail committed; session keeps recording). Shorter pauses "
-            "within the same utterance do not end the session. Session stop still uses manual stop, "
-            "TYPE mode type_dictation_silence_timeout, or end-of-stream finalization."
-        ),
+        le=1.0,
+        description="Cut at the quietest window only when its energy is below this fraction of the boundary energy.",
     )
-    audio_queue_maxsize: int = Field(
-        default=1024,
-        ge=64,
-        le=4096,
-        description="Maximum audio chunks buffered between the microphone callback and the ASR worker. Drops oldest on overflow.",
+    tail_allowance_seconds: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=2.0,
+        description="Absorb a trailing remainder up to this length into the last chunk so short tails are not dropped.",
+    )
+    min_audio_seconds: float = Field(
+        default=0.15,
+        ge=0.05,
+        le=1.0,
+        description="Skip decoding when a captured audio span is shorter than this duration.",
+    )
+    normalize_gain: bool = Field(
+        default=True,
+        description="Normalize quiet audio chunks before inference (works around upstream sherpa-onnx #4024).",
+    )
+    type_silence_speech_multiplier: float = Field(
+        default=4.0,
+        ge=1.5,
+        le=12.0,
+        description="Noise-floor multiplier for detecting speech onset in TYPE mode's energy silence watcher.",
+    )
+    type_silence_silence_multiplier: float = Field(
+        default=2.0,
+        ge=1.0,
+        le=8.0,
+        description="Noise-floor multiplier for detecting trailing silence in TYPE mode's energy silence watcher.",
     )
 
 
 class STTConfig(BaseModel):
     """Configuration for speech-to-text engines and processing parameters.
 
-    Dictation uses X-ASR via sherpa-onnx (streaming transducer). Command mode uses Vosk.
+    Dictation uses offline batch NVIDIA Parakeet TDT 0.6B v2 via sherpa-onnx (CPU).
+    Command mode uses Vosk.
     """
 
     model_config = ConfigDict(extra="ignore")
 
-    xasr: XASRConfig = Field(
-        default_factory=XASRConfig,
-        description="X-ASR streaming transducer configuration.",
+    parakeet: ParakeetConfig = Field(
+        default_factory=ParakeetConfig,
+        description="Offline NVIDIA Parakeet TDT 0.6B v2 configuration.",
     )
     sample_rate: int = 16000
 
@@ -307,7 +319,6 @@ class DictationConfig(BaseModel):
     pause_trigger: str = "yellow"
     type_trigger: str = "type"
     smart_start_trigger: str = "smart green"
-    visual_start_trigger: str = "visual green"
     amend_start_trigger: str = "amend"
 
     use_clipboard: bool = True
@@ -318,8 +329,8 @@ class DictationConfig(BaseModel):
         ge=0.5,
         le=30.0,
         description=(
-            "TYPE dictation only: seconds of unchanged hypothesis before the whole session auto-stops "
-            "and pastes once (independent of stt.xasr.silence_commit_threshold_sec segment finalization)."
+            "TYPE dictation only: seconds of trailing audio silence after speech onset before the "
+            "session auto-stops, batch-decodes, and pastes once."
         ),
     )
 
@@ -651,11 +662,11 @@ def local_llm_allowlist() -> LocalLLMAllowList:
 
 
 class ASRModelArtifact(BaseModel):
-    """X-ASR model bundle (Hugging Face repo + filenames + expected SHA-256 hashes).
+    """Offline ASR model bundle (Hugging Face repo + filenames + expected SHA-256 hashes).
 
     sha256 maps each local filename to its expected SHA-256 hex digest. Populate
-    these by running ``scripts/security/compute_asr_hashes.py`` after placing the
-    downloaded model files in ``vocalance/app/assets/asr/chunk-480ms-model/``.
+    or refresh these by running ``scripts/security/compute_asr_hashes.py`` after
+    placing the model files in ``vocalance/app/assets/asr/parakeet-tdt-0.6b-v2-int8/``.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -675,21 +686,21 @@ class ASRModelArtifact(BaseModel):
 
 
 ASR_MODEL_ARTIFACT: ASRModelArtifact = ASRModelArtifact(
-    repo_id="GilgameshWind/X-ASR-zh-en",
-    revision="5a82c956caaf43d73237d9123b009665e4d36fb8",
-    remote_folder="deployment/models/chunk-480ms-model",
-    local_folder_name="chunk-480ms-model",
+    repo_id="csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8",
+    revision="c71fb9dd741f3f98f5149db796c59affd29341f3",
+    remote_folder="",
+    local_folder_name="parakeet-tdt-0.6b-v2-int8",
     filenames=(
-        "encoder-480ms.onnx",
-        "decoder-480ms.onnx",
-        "joiner-480ms.onnx",
+        "encoder.int8.onnx",
+        "decoder.int8.onnx",
+        "joiner.int8.onnx",
         "tokens.txt",
     ),
     sha256={
-        "encoder-480ms.onnx": "0c3454033d249081df124ddcd7adaf3deca07d0b999b26f2ee5d2475d37abc74",
-        "decoder-480ms.onnx": "3658368d274a5d5fd39a7ac20c46bed0ad9cfea1f0feddef30d5d89797c1f499",
-        "joiner-480ms.onnx": "03781c98165a2385024c9cecdd2b6b13310d81db23a62c7da420782c2915cf81",
-        "tokens.txt": "b818a60878b9aae978cbb8ad594acbd403d76d1af2e31ef4197c84e2dbdba27c",
+        "encoder.int8.onnx": "928beda4b0aeebed5f577a60d7047a798228073fc3d32782ed3e7526f5760353",
+        "decoder.int8.onnx": "4d097bae3bac5c96018d5293ba39f1b657296102b142affda40378f38b020f41",
+        "joiner.int8.onnx": "77a29f3e5ac7d37074e0af465391b80f314015d5b97f0f90c6c7767f1d56f428",
+        "tokens.txt": "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d",
     },
 )
 
@@ -697,39 +708,6 @@ ASR_MODEL_ARTIFACT: ASRModelArtifact = ASRModelArtifact(
 def asr_model_artifact() -> ASRModelArtifact:
     """Return the built-in ASR model artifact descriptor."""
     return ASR_MODEL_ARTIFACT
-
-
-class BpeVocabArtifact(BaseModel):
-    """SentencePiece model used to encode hotwords for the X-ASR transducer.
-
-    sherpa-onnx reads the exported ``vocab_filename`` (piece and score per line).
-    The published asset is the ``.model`` at ``url``, pinned by commit. The vocab
-    file is exported locally after download and is not committed.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    url: str
-    sha256: str
-    model_filename: str
-    vocab_filename: str
-
-
-BPE_VOCAB_ARTIFACT: BpeVocabArtifact = BpeVocabArtifact(
-    url=(
-        "https://raw.githubusercontent.com/Gilgamesh-J/X-ASR/"
-        "8f98e2b8ffdfef06542609410281d7ee4eb76b99/"
-        "X-ASR-zh-en/zipformer/data/lang_5000_with_punctuation/bpe_punc.model"
-    ),
-    sha256="f87a38025a5fdd1e4e9591f6a44bb81295097ce0b80df6f4ab9f44e52c64ca5f",
-    model_filename="bpe_punc.model",
-    vocab_filename="bpe.vocab",
-)
-
-
-def bpe_vocab_artifact() -> BpeVocabArtifact:
-    """Return the pinned SentencePiece asset used to encode hotwords."""
-    return BPE_VOCAB_ARTIFACT
 
 
 class LLMConfig(BaseModel):

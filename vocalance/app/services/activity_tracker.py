@@ -86,7 +86,7 @@ class ActivityTracker:
 
         Args:
             text: The final processed text that was typed into the target application.
-            mode: Dictation mode string (e.g. "hidden", "smart", "visual").
+            mode: Dictation mode string (e.g. "hidden", "smart", "type", "amend").
             session_id: UUID of the dictation session that produced this output.
             llm_enhanced: True when the text was processed by the LLM before output.
             active_modifiers: Set of active modifier IDs applied during the session.

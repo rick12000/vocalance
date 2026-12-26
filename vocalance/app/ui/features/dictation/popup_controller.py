@@ -10,10 +10,8 @@ from vocalance.app.events.dictation_events import (
     DictationSessionEvent,
     DictationStatusChangedEvent,
     DictationStopWordDetectedEvent,
-    FinalDictationTextEvent,
     LLMProcessingReadyEvent,
     LLMProcessingStartedEvent,
-    PartialDictationTextEvent,
 )
 from vocalance.app.ui.controls.qt_base_controller import QtBaseController
 from vocalance.app.ui.features.dictation.popup_view import QtDictationPopupView
@@ -25,8 +23,6 @@ class QtDictationPopupController(QtBaseController):
         self.popup_view = QtDictationPopupView()
         self.subscribe(DictationStatusChangedEvent, self.on_dictation_status_changed)
         self.subscribe(DictationSessionEvent, self.on_dictation_session)
-        self.subscribe(PartialDictationTextEvent, self.on_partial_text)
-        self.subscribe(FinalDictationTextEvent, self.on_final_text)
         self.subscribe(LLMProcessingStartedEvent, self.on_llm_started)
         self.subscribe(DictationStopWordDetectedEvent, self.on_stop_word_detected)
         self.subscribe(DictationPausedStateEvent, self.on_paused_state_changed)
@@ -35,7 +31,7 @@ class QtDictationPopupController(QtBaseController):
 
     def on_dictation_status_changed(self, status_changed: DictationStatusChangedEvent) -> None:
         if status_changed.is_active and status_changed.show_ui:
-            if status_changed.mode not in ("smart", "visual", "hidden", "amend"):
+            if status_changed.mode not in ("smart", "hidden", "amend", "type"):
                 self.popup_view.show_simple_listening()
         elif not status_changed.is_active:
             self.popup_view.hide_popup()
@@ -47,27 +43,15 @@ class QtDictationPopupController(QtBaseController):
                 self.popup_view.show_amend_dictation()
             elif mode == "smart":
                 self.popup_view.show_smart_dictation()
-            elif mode == "visual":
-                self.popup_view.show_visual_dictation()
-            elif mode == "hidden":
+            elif mode in ("hidden", "type"):
                 self.popup_view.show_simple_listening()
+        elif state == "transcribing":
+            self.popup_view.show_transcribing()
         elif state == "stopped":
             if mode in ("smart", "amend"):
                 self.popup_view.show_llm_processing()
-            elif mode in ("visual", "hidden"):
+            elif mode in ("hidden", "type"):
                 self.popup_view.hide_popup()
-
-    def on_partial_text(self, partial: PartialDictationTextEvent) -> None:
-        if self.popup_view.wave_listening:
-            return
-        if partial.text:
-            self.popup_view.display_partial_text(partial.text, partial.segment_id)
-
-    def on_final_text(self, final: FinalDictationTextEvent) -> None:
-        if self.popup_view.wave_listening:
-            return
-        if final.text:
-            self.popup_view.display_final_text(final.text, final.segment_id)
 
     async def on_llm_started(self, started: LLMProcessingStartedEvent) -> None:
         session_id = started.session_id or "default"
@@ -80,7 +64,7 @@ class QtDictationPopupController(QtBaseController):
             self.popup_view.set_modifier_banner("", False)
 
     def on_stop_word_detected(self, stop_word: DictationStopWordDetectedEvent) -> None:
-        if stop_word.mode in ("hidden", "visual", "smart", "amend", "type"):
+        if stop_word.mode in ("hidden", "smart", "amend", "type"):
             self.popup_view.set_border_orange()
 
     def on_paused_state_changed(self, event: DictationPausedStateEvent) -> None:

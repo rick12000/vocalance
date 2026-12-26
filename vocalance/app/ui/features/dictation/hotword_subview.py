@@ -41,29 +41,29 @@ class QtHotwordSubView(QWidget):
         content = self.layout_widget.left_content
         content.add(
             Tile(
-                "Bias a spelling",
-                "A hotword makes that spelling more likely,\nincluding a name the model has never seen,\nwhen the pronunciation fits it.",
+                "Custom dictionary",
+                "Add technical terms, proper nouns, or brand names\nto preserve their exact spelling and casing\nacross dictation and Smart/Amend cleanup.",
             ),
             stretch=1,
         )
         content.add(
             Tile(
-                "One per line",
-                "No spaces. Case is kept, so API and Api\nare different entries.",
+                "One entry per line",
+                "Words and multi-word phrases are supported (e.g.\nPostgreSQL, React Server Components, CI/CD).\nCase is kept as written.",
             ),
             stretch=1,
         )
         content.add(
             Tile(
                 "When it applies",
-                "Save rejects a bad list and keeps the old one.\nA saved list is used the next time dictation starts.\nUntil the spelling file has downloaded, the list is kept but not applied.",
+                "Save rejects invalid entries and keeps the old list.\nChanges apply immediately on the next dictation.",
             ),
             stretch=1,
         )
 
     def setup_editor_panel(self) -> None:
         content = self.layout_widget.right_content
-        self.editor = ExpandableTextArea(placeholder="One hotword per line")
+        self.editor = ExpandableTextArea(placeholder="One word or phrase per line")
         self.editor.setWordWrapMode(QTextOption.WrapMode.NoWrap)
         self.editor._min_height_lines = 12
         self.editor._calculate_height_from_placeholder()

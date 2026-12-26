@@ -111,45 +111,14 @@ def test_vosk_recognition_accuracy_and_performance(vosk_engine, vosk_test_files,
 
 @pytest.mark.slow
 @pytest.mark.integration
-def test_xasr_streaming_dictation_accuracy(xasr_engine, dictation_file, sample_rate):
-    """Feed a short dictation file through XASRStreamSession and verify accuracy.
-
-    Audio is chunked at 480 ms intervals to simulate the streaming use-case.
-    The test collects the final hypothesis via finalize() and checks word accuracy.
-    """
-
-    from vocalance.app.services.dictation_flow.speech_recognition.transcript_state_manager import TranscriptStateManager
-
+def test_parakeet_batch_dictation_accuracy(parakeet_engine, dictation_file, sample_rate):
+    """Feed a short dictation file through ParakeetEngine and verify accuracy."""
     audio_bytes = _load_audio_bytes(dictation_file)
     expected_text = "this is a test of the dictation capabilities"
-
-    chunk_samples = int(sample_rate * 0.48)
-    audio_int16 = np.frombuffer(audio_bytes, dtype=np.int16)
-
-    recognizer = xasr_engine._recognizer
-    stream = recognizer.create_stream()
-    tsm = TranscriptStateManager(stability_window=2, provisional_words=4)
+    audio_float = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) / 32768.0
 
     start_time = time.time()
-
-    offset = 0
-    while offset < len(audio_int16):
-        chunk = audio_int16[offset : offset + chunk_samples].astype(np.float32) / 32768.0
-        stream.accept_waveform(sample_rate, chunk)
-        while recognizer.is_ready(stream):
-            recognizer.decode_stream(stream)
-        hypothesis = recognizer.get_result(stream)
-        tsm.update(hypothesis)
-        offset += chunk_samples
-
-    stream.input_finished()
-    while recognizer.is_ready(stream):
-        recognizer.decode_stream(stream)
-    final_hypothesis = recognizer.get_result(stream)
-    full_text = tsm.finalize(final_hypothesis)
-    if not full_text:
-        full_text = final_hypothesis
-
+    full_text = parakeet_engine.transcribe_pcm(audio_float, sample_rate)
     runtime_s = time.time() - start_time
 
     accuracy = _calculate_word_accuracy(expected_text, full_text.strip())

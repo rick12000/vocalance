@@ -5,7 +5,7 @@ import multiprocessing
 import os
 import sys
 import threading
-from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from llama_cpp import Llama, llama_supports_gpu_offload
 
@@ -16,6 +16,7 @@ from vocalance.app.events.dictation_events import LLMProcessingCompletedEvent, L
 from vocalance.app.lifecycle.cancellation import CancellationToken
 from vocalance.app.lifecycle.worker import run_blocking, schedule_on_loop
 from vocalance.app.services.base_service import Service
+from vocalance.app.services.dictation_flow.hotwords import format_hotwords_prompt_suffix
 from vocalance.app.services.dictation_flow.llm.dictation_llm_output import (
     dictation_stop_sequences_for_messages,
     postprocess_llm_completion,
@@ -470,6 +471,7 @@ class LLMService(Service):
         agentic_prompt: str,
         stream_session_id: str,
         prompt_steps: Optional[List[str]] = None,
+        hotwords: Optional[Sequence[str]] = None,
     ) -> Optional[str]:
         steps = self._normalize_prompt_steps(agentic_prompt, prompt_steps)
         return await self.run_sequential_completion(
@@ -477,7 +479,9 @@ class LLMService(Service):
             initial_text=raw_text,
             fallback_text=raw_text,
             agentic_prompt=agentic_prompt,
-            message_builder=lambda _idx, step_prompt, current_text: self.build_messages(step_prompt, current_text),
+            message_builder=lambda _idx, step_prompt, current_text: self.build_messages(
+                step_prompt, current_text, hotwords=hotwords
+            ),
             _stream_session_id=stream_session_id,
         )
 
@@ -486,6 +490,7 @@ class LLMService(Service):
         raw_text: str,
         agentic_prompt: str,
         prompt_steps: Optional[List[str]] = None,
+        hotwords: Optional[Sequence[str]] = None,
     ) -> Optional[str]:
         steps = self._normalize_prompt_steps(agentic_prompt, prompt_steps)
         return await self.run_sequential_completion(
@@ -493,7 +498,9 @@ class LLMService(Service):
             initial_text=raw_text,
             fallback_text=raw_text,
             agentic_prompt=agentic_prompt,
-            message_builder=lambda _idx, step_prompt, current_text: self.build_messages(step_prompt, current_text),
+            message_builder=lambda _idx, step_prompt, current_text: self.build_messages(
+                step_prompt, current_text, hotwords=hotwords
+            ),
             _stream_session_id=None,
         )
 
@@ -504,13 +511,14 @@ class LLMService(Service):
         agentic_prompt: str,
         stream_session_id: str,
         prompt_steps: Optional[List[str]] = None,
+        hotwords: Optional[Sequence[str]] = None,
     ) -> Optional[str]:
         steps = self._normalize_prompt_steps(agentic_prompt, prompt_steps)
 
         def build_amend_step(step_index: int, step_prompt: str, current_text: str) -> List[Dict[str, str]]:
             if step_index == 0:
-                return self.build_amend_messages(step_prompt, clipboard_text, spoken_prompt)
-            return self.build_messages(step_prompt, current_text)
+                return self.build_amend_messages(step_prompt, clipboard_text, spoken_prompt, hotwords=hotwords)
+            return self.build_messages(step_prompt, current_text, hotwords=hotwords)
 
         return await self.run_sequential_completion(
             steps=steps,
@@ -521,14 +529,28 @@ class LLMService(Service):
             _stream_session_id=stream_session_id,
         )
 
-    def build_messages(self, agentic_prompt: str, raw_text: str) -> List[Dict[str, str]]:
-        return build_dictation_chat_messages(agentic_prompt, raw_text)
+    def build_messages(
+        self,
+        agentic_prompt: str,
+        raw_text: str,
+        hotwords: Optional[Sequence[str]] = None,
+    ) -> List[Dict[str, str]]:
+        return build_dictation_chat_messages(agentic_prompt, raw_text, hotwords=hotwords)
 
-    def build_amend_messages(self, agentic_prompt: str, clipboard_text: str, spoken_prompt: str) -> List[Dict[str, str]]:
+    def build_amend_messages(
+        self,
+        agentic_prompt: str,
+        clipboard_text: str,
+        spoken_prompt: str,
+        hotwords: Optional[Sequence[str]] = None,
+    ) -> List[Dict[str, str]]:
         extra = (agentic_prompt or "").strip()
         system_parts = [_AMEND_SYSTEM_BASE, OUTPUT_SLOP_AND_FORMATTING_RULE]
         if extra:
             system_parts.append(extra)
+        dictionary_suffix = format_hotwords_prompt_suffix(hotwords or ())
+        if dictionary_suffix:
+            system_parts.append(dictionary_suffix.strip())
         system_content = "\n\n".join(system_parts)
         user_content = (
             "--- TEXT TO TRANSFORM (clipboard) ---\n"

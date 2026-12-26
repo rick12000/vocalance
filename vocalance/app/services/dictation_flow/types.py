@@ -11,7 +11,6 @@ class DictationMode(StrEnum):
     INACTIVE = "inactive"
     SMART = "smart"
     TYPE = "type"
-    VISUAL = "visual"
     HIDDEN = "hidden"
     AMEND = "amend"
 
@@ -20,6 +19,7 @@ class DictationState(StrEnum):
     IDLE = "idle"
     RECORDING = "recording"
     PAUSED = "paused"
+    TRANSCRIBING = "transcribing"
     PROCESSING_LLM = "processing_llm"
     SHUTTING_DOWN = "shutting_down"
 
@@ -43,3 +43,4 @@ class LLMSession(BaseModel):
     agentic_prompt: str
     prompt_steps: list[str] = Field(default_factory=list)
     clipboard_text: str | None = None
+    hotwords: tuple[str, ...] = ()

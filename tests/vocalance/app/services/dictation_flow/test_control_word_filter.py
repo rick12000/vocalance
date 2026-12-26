@@ -46,7 +46,7 @@ class TestControlWordFilter:
         # Start triggers must NOT be stripped during active dictation
         assert cfg.start_trigger not in phrases
         assert cfg.smart_start_trigger not in phrases
-        assert cfg.visual_start_trigger not in phrases
+        assert cfg.amend_start_trigger not in phrases
 
     @pytest.mark.parametrize(
         "raw,strip_frags,expected",

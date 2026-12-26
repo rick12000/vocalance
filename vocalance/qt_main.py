@@ -182,10 +182,10 @@ def construct_services(ctx: Dict[str, Any]) -> List[ServiceSpec]:
     return specs
 
 
-def xasr_assets_ready() -> bool:
-    """Return True if the X-ASR model files are all present in the expected location."""
-    asr_dir = Path(__file__).parent / "app" / "assets" / "asr" / "chunk-480ms-model"
-    required = ["encoder-480ms.onnx", "decoder-480ms.onnx", "joiner-480ms.onnx", "tokens.txt"]
+def parakeet_assets_ready() -> bool:
+    """Return True if the Parakeet TDT model files are present in the expected location."""
+    asr_dir = Path(__file__).parent / "app" / "assets" / "asr" / "parakeet-tdt-0.6b-v2-int8"
+    required = ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"]
     return all((asr_dir / f).is_file() for f in required)
 
 
@@ -250,8 +250,8 @@ async def run_initialization(
         logger.exception("Cannot resolve assets root; speech model download is not possible")
         asr_downloader = None
 
-    if asr_downloader is not None and not xasr_assets_ready():
-        logger.info("X-ASR model files not found — downloading from Hugging Face")
+    if asr_downloader is not None and not parakeet_assets_ready():
+        logger.info("Parakeet TDT model files not found — downloading from Hugging Face")
         progress.update_sub_step(
             sub_step_name="Downloading speech-to-text model. First launch may take a few minutes.",
             progress=0.25,
@@ -265,39 +265,7 @@ async def run_initialization(
             raise RuntimeError(f"Speech-to-text model download failed: {exc}") from exc
         if not asr_ready:
             raise asyncio.CancelledError()
-        logger.info("X-ASR model download complete")
-
-    if asr_downloader is None:
-        logger.error("Hotword tokenizer download skipped: assets root is unavailable")
-    else:
-        model_path = asr_downloader.bpe_model_path()
-        vocab_path = asr_downloader.bpe_vocab_path()
-        logger.info(
-            "Hotword tokenizer check: model=%s exists=%s vocab=%s exists=%s",
-            model_path,
-            model_path.is_file(),
-            vocab_path,
-            vocab_path.is_file(),
-        )
-        if asr_downloader.bpe_ready():
-            logger.info("Hotword tokenizer already on disk; skipping download")
-        else:
-            logger.info("Hotword tokenizer not found — downloading SentencePiece model")
-            progress.update_sub_step(sub_step_name="Downloading hotword tokenizer.", progress=0.45)
-            try:
-                bpe_ready = await asr_downloader.download_bpe_vocab(
-                    cancel_event=lifecycle.cancel_token.threading_event(),
-                    progress_cb=lambda msg: progress.update_sub_step(sub_step_name=msg, progress=0.5),
-                )
-            except Exception:
-                logger.exception("Hotword tokenizer download failed; dictation will run without hotwords")
-            else:
-                logger.info(
-                    "Hotword tokenizer download finished: ready=%s model_exists=%s vocab_exists=%s",
-                    bpe_ready,
-                    model_path.is_file(),
-                    vocab_path.is_file(),
-                )
+        logger.info("Parakeet TDT model download complete")
 
     from vocalance.app.utils.llm_dep_check import llm_deps_available
 
@@ -340,8 +308,8 @@ async def run_initialization(
     progress.update_sub_step(
         sub_step_name=(
             "Initializing dictation"
-            if xasr_assets_ready()
-            else "X-ASR model assets missing — check vocalance/app/assets/asr/chunk-480ms-model/"
+            if parakeet_assets_ready()
+            else "Parakeet model assets missing — check vocalance/app/assets/asr/parakeet-tdt-0.6b-v2-int8/"
         ),
         progress=0.75,
     )

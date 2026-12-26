@@ -21,7 +21,7 @@ class DictationStatusChangedEvent(BaseEvent):
     """Event fired when dictation status changes for UI synchronization."""
 
     is_active: bool = Field(description="Whether dictation is currently active")
-    mode: Literal["inactive", "type", "smart", "visual", "hidden", "amend"] = Field(description="Current dictation mode")
+    mode: Literal["inactive", "type", "smart", "hidden", "amend"] = Field(description="Current dictation mode")
     show_ui: bool = Field(default=False, description="Whether to show the dictation UI indicator")
     stop_command: Optional[str] = Field(default=None, description="The command to stop this dictation mode")
 
@@ -30,18 +30,18 @@ class DictationModeDisableOthersEvent(BaseEvent):
     """Event fired to disable other speech/sound processing during dictation."""
 
     dictation_mode_active: bool = Field(description="Whether dictation mode is active, disabling other processing")
-    dictation_mode: Literal["inactive", "type", "smart", "visual", "hidden", "amend"]
+    dictation_mode: Literal["inactive", "type", "smart", "hidden", "amend"]
 
 
 class DictationSessionEvent(BaseEvent):
-    """Event fired when a dictation session starts or stops."""
+    """Event fired when a dictation session starts, transcribes, or stops."""
 
-    mode: Literal["smart", "visual", "hidden", "amend"] = Field(description="Which dictation mode is starting or stopping")
-    state: Literal["started", "stopped"] = Field(description="Whether the session is starting or stopping")
+    mode: Literal["smart", "type", "hidden", "amend"] = Field(description="Which dictation mode is transitioning")
+    state: Literal["started", "transcribing", "stopped"] = Field(description="Session lifecycle state")
     raw_text: Optional[str] = Field(default=None, description="Raw text before LLM (for smart/amend stopped)")
     accumulated_text: Optional[str] = Field(
         default=None,
-        description="Accumulated text to be pasted (for visual/hidden stopped)",
+        description="Accumulated text to be pasted (for type/hidden stopped)",
     )
 
 
@@ -105,20 +105,6 @@ class AgenticPromptListUpdatedEvent(BaseEvent):
     prompts: List[Dict[str, Any]] = Field(description="List of available agentic prompts with their metadata")
 
 
-class PartialDictationTextEvent(BaseEvent):
-    """Event fired for partial (unstable) streaming dictation text."""
-
-    text: str = Field(description="Partial transcription text (unstable)")
-    segment_id: str = Field(description="Unique segment identifier for tracking updates")
-
-
-class FinalDictationTextEvent(BaseEvent):
-    """Event fired for finalized streaming dictation text."""
-
-    text: str = Field(description="Final transcription text (stable)")
-    segment_id: str = Field(description="Unique segment identifier")
-
-
 class DictationAliasListUpdatedEvent(BaseEvent):
     """Event fired when the dictation alias list is updated."""
 
@@ -175,14 +161,14 @@ class DictationHotwordUiOperationEvent(BaseEvent):
 class DictationStopWordDetectedEvent(BaseEvent):
     """Event fired when the dictation stop word is detected."""
 
-    mode: Literal["type", "smart", "visual", "hidden", "amend"] = Field(description="Current dictation mode")
+    mode: Literal["type", "smart", "hidden", "amend"] = Field(description="Current dictation mode")
 
 
 class DictationPausedStateEvent(BaseEvent):
     """Event fired when an active dictation session enters or exits the paused state."""
 
     is_paused: bool = Field(description="True when entering paused state, False when resuming recording")
-    mode: Literal["type", "smart", "visual", "hidden", "amend"] = Field(description="Active dictation mode")
+    mode: Literal["type", "smart", "hidden", "amend"] = Field(description="Active dictation mode")
 
 
 DictationControlAction = Union[Literal["stop", "pause"], DictationModifierId]

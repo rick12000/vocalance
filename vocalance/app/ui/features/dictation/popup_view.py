@@ -17,18 +17,16 @@ from vocalance.app.ui.qt_theme import theme
 
 
 class QtDictationPopupView(QMainWindow):
-    """Dictation popup for streaming transcription and dual-pane LLM output.
+    """Dictation popup for listening waveform, processing spinner, and dual-pane LLM output.
 
-    Modes include simple listening, smart dictation + LLM, amend (prompt + LLM),
-    and visual single-pane dictation. Updates are marshalled to the Qt main thread.
+    Modes include simple listening (hidden/type), smart dictation + LLM, and amend
+    (prompt + LLM). Updates are marshalled to the Qt main thread.
     """
 
-    # Signals for thread-safe text updates
-    partial_text_signal = Signal(str, str)  # text, segment_id
-    final_text_signal = Signal(str, str)  # text, segment_id
+    # Signals for thread-safe UI updates
     llm_token_signal = Signal(str)  # token
     audio_level_signal = Signal(float)  # audio level
-    show_llm_processing_signal = Signal()  # Signal to show LLM processing on main thread
+    show_llm_processing_signal = Signal()  # Signal to show processing spinner on main thread
     modifier_banner_signal = Signal(str, bool)  # display_label, active
 
     # Listening pill. The real size is derived from the indicator after the UI exists.
@@ -38,8 +36,6 @@ class QtDictationPopupView(QMainWindow):
     SIMPLE_HEIGHT = 48
     SMART_WIDTH = 800
     SMART_HEIGHT = 550
-    VISUAL_WIDTH = 400
-    VISUAL_HEIGHT = 550
     WINDOW_MARGIN_X = 80
     WINDOW_MARGIN_Y = 80
     SIMPLE_MODIFIER_GAP = 8
@@ -75,7 +71,6 @@ class QtDictationPopupView(QMainWindow):
         self.final_position = None
         self.target_geometry = None
         self.animation_duration_ms = 400  # Animation duration in milliseconds
-        self.partial_segments: dict[str, tuple[int, int]] = {}
 
         # Setup window
         self.setup_window()
@@ -83,8 +78,6 @@ class QtDictationPopupView(QMainWindow):
         self.apply_styling()
 
         # Connect signals for thread-safe updates
-        self.partial_text_signal.connect(self.do_display_partial_text)
-        self.final_text_signal.connect(self.do_display_final_text)
         self.llm_token_signal.connect(self.do_append_llm_token)
         self.audio_level_signal.connect(self.do_update_audio_level)
         self.show_llm_processing_signal.connect(self.do_show_llm_processing, Qt.ConnectionType.QueuedConnection)
@@ -315,34 +308,6 @@ class QtDictationPopupView(QMainWindow):
         self.smart_widget.setVisible(False)
         main_layout.addWidget(self.smart_widget, 1)
 
-        # Visual mode: Dictation only
-        self.visual_widget = QWidget()
-        self.visual_widget.setAutoFillBackground(False)
-        self.visual_widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
-        visual_layout = QVBoxLayout(self.visual_widget)
-        visual_layout.setContentsMargins(0, 0, 0, 0)
-        visual_layout.setSpacing(10)
-
-        self.visual_title_row = QWidget()
-        vtr_layout = QHBoxLayout(self.visual_title_row)
-        vtr_layout.setContentsMargins(0, 0, 14, 0)
-        vtr_layout.setSpacing(theme.config.spacing.small)
-        self.visual_column_label = BoxTitleLabel("Dictation")
-        self.visual_column_label.setMinimumWidth(120)
-        vtr_layout.addWidget(self.visual_column_label, 0, Qt.AlignmentFlag.AlignLeft)
-        self.visual_modifier_status = QLabel("")
-        self.configure_reserved_modifier_status_label(self.visual_modifier_status)
-        vtr_layout.addWidget(self.visual_modifier_status, 1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        visual_layout.addWidget(self.visual_title_row)
-
-        # Text box for visual dictation - inside a dark rounded container
-        visual_container_widget = TextDisplayContainer()
-        self.visual_dictation_box = visual_container_widget.text_edit
-        visual_layout.addWidget(visual_container_widget, 1)
-
-        self.visual_widget.setVisible(False)
-        main_layout.addWidget(self.visual_widget, 1)
-
     def apply_styling(self) -> None:
         """Apply QSS styling.
 
@@ -529,36 +494,18 @@ class QtDictationPopupView(QMainWindow):
         self.show_wave_listening("amend")
 
     @Slot()
-    def show_visual_dictation(self) -> None:
-        """Show visual dictation (single pane) - thread-safe."""
-        QMetaObject.invokeMethod(self, "do_show_visual", Qt.ConnectionType.QueuedConnection)
-
-    @Slot()
-    def show_llm_processing(self) -> None:
-        """Show LLM processing mode (keep smart layout, just update label) - thread-safe."""
-        # Use QMetaObject.invokeMethod with QueuedConnection to marshal to main Qt thread
+    def show_transcribing(self) -> None:
+        """Show processing spinner pill while batch ASR decodes on CPU - thread-safe."""
         QMetaObject.invokeMethod(self, "do_show_llm_processing", Qt.ConnectionType.QueuedConnection)
 
     @Slot()
-    def do_show_visual(self) -> None:
-        """Internal show visual - MUST run on main Qt thread."""
-        with self.ui_lock:
-            self._simple_modifier_label = ""
-            self.unlock_window_size()
-            self.hide_all_modes()
-            self.border_is_orange = False
-            self.border_is_yellow = False
-            self.wave_listening = False
-            self.current_mode = "visual"
-            self.visual_widget.setVisible(True)
-            self.clear_visual_content()
-            self.position_window(self.VISUAL_WIDTH, self.VISUAL_HEIGHT, "center_left")
-            self.show_window_with_animation()
-            self.logger.info(f"Visual dictation window shown, mode={self.current_mode}")
+    def show_llm_processing(self) -> None:
+        """Show processing spinner pill - thread-safe."""
+        QMetaObject.invokeMethod(self, "do_show_llm_processing", Qt.ConnectionType.QueuedConnection)
 
     @Slot()
     def do_show_llm_processing(self) -> None:
-        """Internal show LLM processing - MUST run on main Qt thread."""
+        """Internal show processing spinner - MUST run on main Qt thread."""
         with self.ui_lock:
             already_visible = self.isVisible()
             self.llm_processing_active = True
@@ -566,7 +513,6 @@ class QtDictationPopupView(QMainWindow):
             self.border_is_orange = True
             self.border_is_yellow = False
             self.smart_widget.setVisible(False)
-            self.visual_widget.setVisible(False)
             self.simple_widget.setVisible(True)
             self.finish_entrance_animation()
             self.lock_pill_window_size()
@@ -575,7 +521,7 @@ class QtDictationPopupView(QMainWindow):
                 self.position_window(self.SIMPLE_WIDTH, self.SIMPLE_HEIGHT, "bottom_left")
                 self.show_window_with_animation()
             self.update()
-            self.logger.debug("LLM processing UI: orange border and spinner")
+            self.logger.debug("Processing UI: orange border and spinner")
 
     @Slot()
     def hide_popup(self) -> None:
@@ -592,7 +538,6 @@ class QtDictationPopupView(QMainWindow):
             self.pill_spinner.stop_now()
             self.stop_pill_fades()
             self.reset_reserved_modifier_slot(self.dictation_modifier_status)
-            self.reset_reserved_modifier_slot(self.visual_modifier_status)
             self._simple_modifier_label = ""
             self._simple_modifier_fade_token = object()
             self.reset_reserved_modifier_slot(self.simple_modifier_status)
@@ -625,174 +570,8 @@ class QtDictationPopupView(QMainWindow):
             cursor.insertText(text)
             self.dictation_box.setTextCursor(cursor)
             self.logger.debug(f"Appended to smart dictation box: '{text[:30]}...'")
-        elif self.current_mode == "visual":
-            cursor = self.visual_dictation_box.textCursor()
-            cursor.movePosition(cursor.MoveOperation.End)
-            cursor.insertText(text)
-            self.visual_dictation_box.setTextCursor(cursor)
-            self.logger.debug(f"Appended to visual dictation box: '{text[:30]}...'")
         else:
             self.logger.warning(f"append_dictation_text called but mode is '{self.current_mode}' - ignoring")
-
-    def display_partial_text(self, text: str, segment_id: str) -> None:
-        """Display partial (unstable) text in gray for streaming dictation.
-
-        Partial text is shown in gray to indicate it may still change.
-        When the same segment becomes final, this text is replaced.
-        Thread-safe - uses Qt Signal for cross-thread communication.
-
-        Args:
-            text: Partial transcription text.
-            segment_id: Unique identifier for this text segment.
-        """
-        self.logger.info(f"display_partial_text CALLED: text='{text}', segment_id={segment_id}, mode={self.current_mode}")
-        # Emit signal - Qt will automatically marshal to main thread
-        self.partial_text_signal.emit(text, segment_id)
-
-    @Slot(str, str)
-    def do_display_partial_text(self, text: str, segment_id: str) -> None:
-        """Internal display partial text - MUST run on main Qt thread.
-
-        Connected to _signal_partial_text for automatic thread marshalling.
-        """
-        self.logger.info(f"_do_display_partial_text EXECUTING: mode={self.current_mode}, text='{text[:50]}'")
-
-        # Determine which text box to use based on mode
-        text_box = None
-        if self.current_mode in self.DUAL_PANE_MODES:
-            text_box = self.dictation_box
-            self.logger.info("Selected dictation_box for dual-pane mode")
-        elif self.current_mode == "visual":
-            text_box = self.visual_dictation_box
-            self.logger.info("Selected visual_dictation_box for visual mode")
-
-        if not text_box:
-            self.logger.error("No text box for current mode; partial text ignored (mode=%s)", self.current_mode)
-            return
-
-        # Get document length for bounds checking
-        doc_length = text_box.document().characterCount() - 1  # -1 for trailing newline
-
-        # Remove all existing partial text segments
-        for old_segment_id in list(self.partial_segments.keys()):
-            old_start, old_end = self.partial_segments[old_segment_id]
-
-            # Validate positions are within document bounds
-            if old_start < 0 or old_end > doc_length or old_start >= old_end:
-                self.logger.warning(
-                    f"Skipping invalid partial segment {old_segment_id}: pos {old_start}-{old_end} (doc_length={doc_length})"
-                )
-                continue
-
-            cursor = text_box.textCursor()
-            cursor.setPosition(min(old_start, doc_length))
-            cursor.setPosition(min(old_end, doc_length), cursor.MoveMode.KeepAnchor)
-            cursor.removeSelectedText()
-            self.logger.debug(f"Removed old partial segment {old_segment_id} at pos {old_start}-{old_end}")
-
-        # Clear the dictionary
-        self.partial_segments.clear()
-
-        # Now insert new partial text at end with MEDIUM color formatting
-        cursor = text_box.textCursor()
-        cursor.movePosition(cursor.MoveOperation.End)
-
-        # Create format for partial text (medium color = visible/current input)
-        partial_format = QTextCharFormat()
-        partial_format.setForeground(QColor(theme.config.text.medium))
-        partial_format.setBackground(QBrush(Qt.BrushStyle.NoBrush))
-
-        cursor.setCharFormat(partial_format)
-
-        # Store position before insertion
-        start_pos = cursor.position()
-
-        # Insert text with the format explicitly set on cursor
-        cursor.insertText(text)
-        end_pos = cursor.position()
-
-        # Store this segment's position for removal when final text arrives
-        self.partial_segments[segment_id] = (start_pos, end_pos)
-
-        text_box.setTextCursor(cursor)
-        text_box.ensureCursorVisible()
-        self.logger.debug(f"Displayed medium-colored partial text at {start_pos}-{end_pos}: '{text[:30]}...'")
-
-    def display_final_text(self, text: str, segment_id: str) -> None:
-        """Display final (stable) text in lightest color for streaming dictation.
-
-        Final text replaces any partial text with the same segment_id and
-        is shown in lightest color to indicate it will no longer change.
-        Thread-safe - uses Qt Signal for cross-thread communication.
-
-        Args:
-            text: Final transcription text.
-            segment_id: Unique identifier for this text segment.
-        """
-        self.logger.info(f"display_final_text CALLED: text='{text}', segment_id={segment_id}, mode={self.current_mode}")
-        # Emit signal - Qt will automatically marshal to main thread
-        self.final_text_signal.emit(text, segment_id)
-
-    @Slot(str, str)
-    def do_display_final_text(self, text: str, segment_id: str) -> None:
-        """Internal display final text - MUST run on main Qt thread.
-
-        Connected to _signal_final_text for automatic thread marshalling.
-        """
-        self.logger.info(f"_do_display_final_text EXECUTING: mode={self.current_mode}, text='{text[:50]}'")
-
-        # Determine which text box to use based on mode
-        text_box = None
-        if self.current_mode in self.DUAL_PANE_MODES:
-            text_box = self.dictation_box
-            self.logger.info("Selected dictation_box for dual-pane mode")
-        elif self.current_mode == "visual":
-            text_box = self.visual_dictation_box
-            self.logger.info("Selected visual_dictation_box for visual mode")
-
-        if not text_box:
-            self.logger.error("No text box for current mode; final text ignored (mode=%s)", self.current_mode)
-            return
-
-        # Remove ALL partial segments before inserting final text. The partial event always
-        # uses segment_id="" while the final event uses a UUID, so they never match by id.
-        # Clearing all partials ensures there is no gray text visible when white is appended.
-        doc_length = text_box.document().characterCount() - 1  # -1 for trailing newline
-        for old_id in list(self.partial_segments.keys()):
-            old_start, old_end = self.partial_segments[old_id]
-            if old_start >= 0 and old_end <= doc_length and old_start < old_end:
-                cursor = text_box.textCursor()
-                cursor.setPosition(min(old_start, doc_length))
-                cursor.setPosition(min(old_end, doc_length), cursor.MoveMode.KeepAnchor)
-                cursor.removeSelectedText()
-                self.logger.debug(f"Removed partial segment {old_id} at {old_start}-{old_end} before inserting final")
-            else:
-                self.logger.warning(
-                    f"Skipping invalid partial segment {old_id}: pos {old_start}-{old_end} (doc_length={doc_length})"
-                )
-        self.partial_segments.clear()
-
-        # Insert final text at end with light color formatting (stable/permanent)
-        cursor = text_box.textCursor()
-        cursor.movePosition(cursor.MoveOperation.End)
-
-        # Create character format for light color text (final = stable)
-        final_format = QTextCharFormat()
-        final_format.setForeground(QColor(theme.config.text.light))  # Light color for final
-        final_format.setBackground(QBrush(Qt.BrushStyle.NoBrush))  # No background (transparent)
-        cursor.setCharFormat(final_format)
-
-        # Insert text with trailing space (matches legacy line 315)
-        if text:
-            cursor.insertText(text + " ")
-
-        # Ensure format is applied
-        cursor.movePosition(cursor.MoveOperation.End)
-        cursor.clearSelection()
-
-        text_box.setTextCursor(cursor)
-        text_box.ensureCursorVisible()
-        self.logger.debug(f"Displayed lightest-colored final text: '{text[:30]}...'")
 
     def append_llm_token(self, token: str) -> None:
         """Append LLM output token with batching for smooth updates.
@@ -956,7 +735,7 @@ class QtDictationPopupView(QMainWindow):
         if self.modifier_fade_anim and self.modifier_fade_anim.state() == QPropertyAnimation.State.Running:
             self.modifier_fade_anim.stop()
 
-        reserved_slots = (self.dictation_modifier_status, self.visual_modifier_status)
+        reserved_slots = (self.dictation_modifier_status,)
 
         if not active or not display_label.strip():
             for lbl in reserved_slots:
@@ -971,10 +750,6 @@ class QtDictationPopupView(QMainWindow):
         if mode in self.DUAL_PANE_MODES:
             self._simple_modifier_label = ""
             chip = self.dictation_modifier_status
-            chip.setText(display_label)
-        elif mode == "visual":
-            self._simple_modifier_label = ""
-            chip = self.visual_modifier_status
             chip.setText(display_label)
         elif mode == "simple":
             self.show_simple_modifier_label(display_label)
@@ -1050,10 +825,8 @@ class QtDictationPopupView(QMainWindow):
         """Hide all mode widgets."""
         self.simple_widget.setVisible(False)
         self.smart_widget.setVisible(False)
-        self.visual_widget.setVisible(False)
         self._simple_modifier_fade_token = object()
         self.reset_reserved_modifier_slot(self.dictation_modifier_status)
-        self.reset_reserved_modifier_slot(self.visual_modifier_status)
         self.reset_reserved_modifier_slot(self.simple_modifier_status)
         self.simple_modifier_status.hide()
 
@@ -1065,10 +838,6 @@ class QtDictationPopupView(QMainWindow):
         self.llm_spinner.stop()
         with self.ui_lock:
             self.token_buffer.clear()
-
-    def clear_visual_content(self) -> None:
-        """Clear visual mode content."""
-        self.visual_dictation_box.clear()
 
     def show_window(self) -> None:
         """Show the window at top level (matches legacy behavior)."""

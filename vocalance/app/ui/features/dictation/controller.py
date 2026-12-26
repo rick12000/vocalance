@@ -12,11 +12,9 @@ from vocalance.app.events.dictation_events import (
     AgenticPromptUpdatedEvent,
     DictationSessionEvent,
     DictationStatusChangedEvent,
-    FinalDictationTextEvent,
     LLMProcessingCompletedEvent,
     LLMProcessingFailedEvent,
     LLMProcessingStartedEvent,
-    PartialDictationTextEvent,
 )
 from vocalance.app.ui.controls.qt_base_controller import QtBaseController
 
@@ -27,8 +25,6 @@ class QtDictationController(QtBaseController):
     dictation_status_changed = Signal(bool, str)
     dictation_started = Signal(str)
     dictation_stopped = Signal(str, str)
-    partial_text = Signal(str)
-    final_text = Signal(str)
     llm_processing_started = Signal(str, str)
     llm_processing_completed = Signal(str, str)
     llm_processing_failed = Signal(str, str)
@@ -43,8 +39,6 @@ class QtDictationController(QtBaseController):
         self.subscribe(AgenticPromptUpdatedEvent, self.on_current_prompt_updated)
         self.subscribe(DictationStatusChangedEvent, self.on_dictation_status_changed)
         self.subscribe(DictationSessionEvent, self.on_dictation_session)
-        self.subscribe(PartialDictationTextEvent, self.on_partial_text)
-        self.subscribe(FinalDictationTextEvent, self.on_final_text)
         self.subscribe(LLMProcessingStartedEvent, self.on_llm_started)
         self.subscribe(LLMProcessingCompletedEvent, self.on_llm_completed)
         self.subscribe(LLMProcessingFailedEvent, self.on_llm_failed)
@@ -71,14 +65,8 @@ class QtDictationController(QtBaseController):
         elif session.state == "stopped":
             if session.mode in ("smart", "amend"):
                 self.dictation_stopped.emit(session.mode, session.raw_text or "")
-            elif session.mode in ("visual", "hidden"):
+            elif session.mode in ("hidden", "type"):
                 self.dictation_stopped.emit(session.mode, session.accumulated_text or "")
-
-    def on_partial_text(self, partial: PartialDictationTextEvent) -> None:
-        self.partial_text.emit(partial.text)
-
-    def on_final_text(self, final: FinalDictationTextEvent) -> None:
-        self.final_text.emit(final.text)
 
     def on_llm_started(self, started: LLMProcessingStartedEvent) -> None:
         self.llm_processing_started.emit(started.raw_text, started.agentic_prompt)

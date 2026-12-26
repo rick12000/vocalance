@@ -90,15 +90,6 @@ class DictationSmartStartCommand(DictationCommand):
     """
 
 
-class DictationVisualStartCommand(DictationCommand):
-    """Command to start visual dictation mode with UI display but no LLM.
-
-    Activates dictation with accumulated text displayed in a popup UI,
-    similar to smart mode but without LLM processing. Text is pasted
-    directly when stopped.
-    """
-
-
 class DictationAmendStartCommand(DictationCommand):
     """Command to start amend mode: copy selection, dictate instructions, LLM applies them."""
 
@@ -398,7 +389,6 @@ DictationCommandType = Union[
     DictationPauseToggleCommand,
     DictationTypeCommand,
     DictationSmartStartCommand,
-    DictationVisualStartCommand,
     DictationAmendStartCommand,
 ]
 

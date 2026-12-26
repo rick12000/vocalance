@@ -353,11 +353,11 @@ def vosk_test_files(audio_samples_path):
 
 
 @pytest.fixture(scope="module")
-def xasr_engine():
-    """Real XASREngine backed by the bundled model assets (integration tests only)."""
-    from vocalance.app.services.dictation_flow.speech_recognition.xasr_engine import XASREngine
+def parakeet_engine():
+    """Real ParakeetEngine backed by the bundled model assets (integration tests only)."""
+    from vocalance.app.services.dictation_flow.speech_recognition.parakeet_engine import ParakeetEngine
 
-    return XASREngine(config=GlobalAppConfig())
+    return ParakeetEngine(config=GlobalAppConfig())
 
 
 @pytest.fixture
@@ -578,59 +578,18 @@ def vosk_engine_instance(mock_vosk_model, mock_vosk_recognizer, stt_config):
 
 
 @pytest.fixture
-def xasr_engine_instance(stt_config):
-    """XASREngine with sherpa_onnx.OnlineRecognizer.from_transducer mocked."""
-    with patch("sherpa_onnx.OnlineRecognizer.from_transducer") as mock_factory:
-        mock_factory.return_value = Mock()
-        from vocalance.app.services.dictation_flow.speech_recognition.xasr_engine import XASREngine
-
-        return XASREngine(config=stt_config)
-
-
-@pytest.fixture
-def tsm():
-    from vocalance.app.services.dictation_flow.speech_recognition.transcript_state_manager import TranscriptStateManager
-
-    return TranscriptStateManager(stability_window=2, provisional_words=2)
-
-
-@pytest.fixture
-def mock_xasr_recognizer():
-    """Mock sherpa_onnx.OnlineRecognizer + stream pair for XASRStreamSession tests."""
+def parakeet_engine_instance(stt_config):
+    """ParakeetEngine with sherpa_onnx.OfflineRecognizer.from_transducer mocked."""
     stream = Mock()
     stream.accept_waveform = Mock()
-    stream.input_finished = Mock()
-
+    stream.result = Mock(text="")
     recognizer = Mock()
     recognizer.create_stream.return_value = stream
-    recognizer.is_ready.return_value = False
     recognizer.decode_stream = Mock()
-    recognizer.get_result.return_value = ""
-    return recognizer, stream
+    with patch("sherpa_onnx.OfflineRecognizer.from_transducer", return_value=recognizer):
+        from vocalance.app.services.dictation_flow.speech_recognition.parakeet_engine import ParakeetEngine
 
-
-@pytest.fixture
-def stream_loop():
-    """Standalone event loop for stream-session tests (never run, closed on teardown)."""
-    loop = asyncio.new_event_loop()
-    yield loop
-    loop.close()
-
-
-@pytest.fixture
-def xasr_stream_session(mock_xasr_recognizer, stream_loop):
-    """XASRStreamSession wired to mocked recognizer and async callbacks."""
-    from vocalance.app.config.app_config import XASRConfig
-    from vocalance.app.services.dictation_flow.speech_recognition.xasr_engine import XASRStreamSession
-
-    recognizer, _ = mock_xasr_recognizer
-    return XASRStreamSession(
-        recognizer=recognizer,
-        loop=stream_loop,
-        on_transcript=AsyncMock(),
-        xasr_config=XASRConfig(),
-        sample_rate=16000,
-    )
+        return ParakeetEngine(config=stt_config)
 
 
 @pytest.fixture
@@ -852,7 +811,6 @@ def parser_triggers():
         dictation_pause_trigger="yellow",
         dictation_type_trigger="type",
         dictation_smart_trigger="smart green",
-        dictation_visual_trigger="visual green",
         dictation_amend_trigger="amend",
     )
 
