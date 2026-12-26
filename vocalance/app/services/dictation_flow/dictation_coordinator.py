@@ -482,10 +482,10 @@ class DictationCoordinator(Service):
                 return
             mode = self.active_mode
         if event.action == "stop":
+            await self.event_bus.publish(DictationStopWordDetectedEvent(mode=str(mode)))
             if event.start_ts is not None:
                 removed = self.asr.truncate_from(event.start_ts)
                 logger.debug("Excised %d samples for spoken stop word %r", removed, event.phrase)
-            await self.event_bus.publish(DictationStopWordDetectedEvent(mode=str(mode)))
             await self.stop_session()
             return
         if event.action == "pause":

@@ -507,6 +507,8 @@ class QtDictationPopupView(QMainWindow):
     def do_show_llm_processing(self) -> None:
         """Internal show processing spinner - MUST run on main Qt thread."""
         with self.ui_lock:
+            if self.llm_processing_active:
+                return
             already_visible = self.isVisible()
             self.llm_processing_active = True
             self.wave_listening = False

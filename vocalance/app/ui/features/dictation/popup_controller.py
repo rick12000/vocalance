@@ -65,7 +65,7 @@ class QtDictationPopupController(QtBaseController):
 
     def on_stop_word_detected(self, stop_word: DictationStopWordDetectedEvent) -> None:
         if stop_word.mode in ("hidden", "smart", "amend", "type"):
-            self.popup_view.set_border_orange()
+            self.popup_view.show_llm_processing()
 
     def on_paused_state_changed(self, event: DictationPausedStateEvent) -> None:
         if event.is_paused:
