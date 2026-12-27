@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -84,10 +84,20 @@ class AgenticPrompt(BaseModel):
         return [trimmed] if trimmed else []
 
 
+MarkAction = Literal["click", "hover"]
+MARK_ACTION_CLICK: MarkAction = "click"
+MARK_ACTION_HOVER: MarkAction = "hover"
+DEFAULT_MARK_ACTION: MarkAction = MARK_ACTION_CLICK
+
+
 class MarksData(StorageData):
-    """Storage model for mark coordinates."""
+    """Storage model for mark coordinates and per-mark execution actions."""
 
     marks: Dict[str, Coordinate] = Field(default_factory=dict, description="Map of mark name to coordinate")
+    actions: Dict[str, MarkAction] = Field(
+        default_factory=dict,
+        description="Optional per-mark action override ('click' or 'hover'); defaults to 'click'",
+    )
 
 
 class AppUserConfigDocument(StorageData):

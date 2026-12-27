@@ -15,6 +15,7 @@ from vocalance.app.events.mark_events import (
     MarkUiResponseEvent,
     MarkVisualizationStateChangedEventData,
 )
+from vocalance.app.services.storage.storage_models import MarkAction
 from vocalance.app.ui.controls.qt_base_controller import QtBaseController
 
 if TYPE_CHECKING:
@@ -62,6 +63,9 @@ class QtMarksController(QtBaseController["QtMarkView"]):
 
     def execute_mark(self, identifier: Union[str, int]) -> None:
         self._mark_ui(op="execute", identifier=str(identifier))
+
+    def set_mark_action(self, mark_name: str, action: MarkAction) -> None:
+        self._mark_ui(op="set_action", mark_name=mark_name, action=action)
 
     def request_show_overlay(self) -> None:
         self._mark_ui(op="set_visualization", visible=True)

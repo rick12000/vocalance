@@ -27,11 +27,76 @@ async def test_add_mark_rejects_protected_label(mark_service, mock_protected_ter
 
 
 @pytest.mark.asyncio
-async def test_add_mark_rejects_duplicate_label(mark_service):
+async def test_add_mark_overwrites_existing_label_silently(mark_service, mock_protected_terms_validator) -> None:
     await mark_service.add_mark("home", 1, 2)
-    created, msg = await mark_service.add_mark("home", 3, 4)
-    assert created is False
-    assert "already in use" in msg
+    await mark_service.set_mark_action("home", "hover")
+    mock_protected_terms_validator.validate_term.return_value = (False, "protected")
+
+    created, create_msg = await mark_service.add_mark("Home", 3, 4)
+
+    assert created is True
+    assert create_msg
+    assert await mark_service.get_mark_coordinates_internal("home") == (3, 4)
+    all_marks = await mark_service.get_all_marks()
+    assert all_marks["home"].action == "hover"
+
+
+@pytest.mark.asyncio
+async def test_execute_mark_hover_moves_without_clicking(mark_service) -> None:
+    await mark_service.add_mark("home", 30, 40)
+    assert await mark_service.set_mark_action("home", "hover") is True
+    with patch("pyautogui.click") as mock_click, patch("pyautogui.moveTo") as mock_move:
+        result = await mark_service.execute_mark("home")
+    assert result is True
+    mock_move.assert_called_once_with(30, 40)
+    mock_click.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_handle_execute_command_respects_hover_action(mark_service) -> None:
+    await mark_service.add_mark("home", 15, 25)
+    await mark_service.set_mark_action("home", "hover")
+    command = MarkExecuteCommand(label="home")
+    with patch("pyautogui.click") as mock_click, patch("pyautogui.moveTo") as mock_move:
+        await mark_service.handle_mark_command_parsed(MarkCommandParsedEvent(command=command, source="speech"))
+    mock_move.assert_called_once_with(15, 25)
+    mock_click.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_mark_action_reset_to_click_clears_override(mark_service) -> None:
+    await mark_service.add_mark("home", 10, 20)
+    await mark_service.set_mark_action("home", "hover")
+    assert await mark_service.set_mark_action("home", "click") is True
+    all_marks = await mark_service.get_all_marks()
+    assert all_marks["home"].action == "click"
+    with patch("pyautogui.click") as mock_click, patch("pyautogui.moveTo") as mock_move:
+        await mark_service.execute_mark("home")
+    mock_click.assert_called_once_with(10, 20)
+    mock_move.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_mark_action_missing_mark_returns_false(mark_service) -> None:
+    assert await mark_service.set_mark_action("ghost", "hover") is False
+
+
+@pytest.mark.asyncio
+async def test_handle_ui_request_set_action_updates_mark(mark_service) -> None:
+    await mark_service.add_mark("home", 5, 6)
+    await mark_service.handle_mark_ui_request(MarkUiRequestEvent(op="set_action", mark_name="home", action="hover"))
+    all_marks = await mark_service.get_all_marks()
+    assert all_marks["home"].action == "hover"
+
+
+@pytest.mark.asyncio
+async def test_remove_mark_clears_action_override(mark_service) -> None:
+    await mark_service.add_mark("home", 1, 2)
+    await mark_service.set_mark_action("home", "hover")
+    await mark_service.remove_mark("home")
+    await mark_service.add_mark("home", 7, 8)
+    all_marks = await mark_service.get_all_marks()
+    assert all_marks["home"].action == "click"
 
 
 @pytest.mark.asyncio

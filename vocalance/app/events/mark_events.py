@@ -3,12 +3,14 @@ from typing import Dict, Literal, Optional
 from pydantic import BaseModel, Field
 
 from vocalance.app.events.base_event import BaseEvent
+from vocalance.app.services.storage.storage_models import DEFAULT_MARK_ACTION, MarkAction
 
 MarkUiRequestOp = Literal[
     "create",
     "delete",
     "delete_all",
     "execute",
+    "set_action",
     "set_visualization",
     "refresh_list",
     "prepare_overlay",
@@ -24,6 +26,7 @@ class MarkData(BaseModel):
     x: int
     y: int
     description: str = ""
+    action: MarkAction = DEFAULT_MARK_ACTION
 
 
 class MarksChangedEventData(BaseEvent):
@@ -49,6 +52,7 @@ class MarkUiRequestEvent(BaseEvent):
     description: Optional[str] = None
     mark_name: Optional[str] = None
     identifier: Optional[str] = None
+    action: Optional[MarkAction] = None
     visible: Optional[bool] = None
 
 

@@ -26,7 +26,14 @@ from vocalance.app.events.mark_events import (
 from vocalance.app.services.base_service import Service
 from vocalance.app.services.command_flow.management.protected_terms_validator import ProtectedTermsValidator
 from vocalance.app.services.keyboard_input_service import KeyboardInputService
-from vocalance.app.services.storage.storage_models import Coordinate, MarksData
+from vocalance.app.services.storage.storage_models import (
+    DEFAULT_MARK_ACTION,
+    MARK_ACTION_CLICK,
+    MARK_ACTION_HOVER,
+    Coordinate,
+    MarkAction,
+    MarksData,
+)
 from vocalance.app.services.storage.storage_service import StorageService
 
 logger = logging.getLogger(__name__)
@@ -78,13 +85,7 @@ class MarkService(Service):
                 logger.warning("Failed to create mark '%s': %s", command.label, create_msg)
 
         elif isinstance(command, MarkExecuteCommand):
-            coords = await self.get_mark_coordinates_internal(command.label)
-            if coords:
-                x, y = coords
-                await self.input_service.run(pyautogui.click, x, y)
-                logger.info("Navigated to mark '%s' at (%s, %s) and clicked.", command.label, x, y)
-            else:
-                logger.warning("Mark '%s' not found.", command.label)
+            await self.execute_mark(command.label)
 
         elif isinstance(command, MarkDeleteCommand):
             deleted = await self.remove_mark(command.label)
@@ -112,11 +113,12 @@ class MarkService(Service):
             logger.error("Unknown mark command: %s", type(command))
 
     async def is_label_valid(self, label: str) -> Tuple[bool, str]:
-        is_valid, error_msg = await self.protected_terms_validator.validate_term(term=label)
+        normalized_label: str = label.lower().strip()
+        if await self.mark_exists(normalized_label):
+            return True, ""
+        is_valid, error_msg = await self.protected_terms_validator.validate_term(term=normalized_label)
         if not is_valid:
-            return False, error_msg
-        if await self.mark_exists(label.lower().strip()):
-            return False, f"Mark label '{label}' is already in use."
+            return False, error_msg or "Invalid mark label."
         return True, ""
 
     async def add_mark(self, label: str, x: int, y: int) -> Tuple[bool, str]:
@@ -153,6 +155,7 @@ class MarkService(Service):
         marks_data = await self.storage.read(model_type=MarksData)
         if normalized_label in marks_data.marks:
             del marks_data.marks[normalized_label]
+            marks_data.actions.pop(normalized_label, None)
             success: bool = await self.storage.write(data=marks_data)
             if success:
                 self.protected_terms_validator.invalidate_cache()
@@ -164,7 +167,7 @@ class MarkService(Service):
     async def reset_all_marks(self) -> int:
         all_marks: Dict[str, Tuple[int, int]] = await self.get_all_marks_internal()
         num_cleared: int = len(all_marks)
-        success: bool = await self.storage.write(data=MarksData(marks={}))
+        success: bool = await self.storage.write(data=MarksData(marks={}, actions={}))
         if success:
             self.protected_terms_validator.invalidate_cache()
             logger.info("All %s marks have been reset.", num_cleared)
@@ -210,6 +213,8 @@ class MarkService(Service):
             await self.delete_all_marks()
         elif op == "execute" and event.identifier:
             await self.execute_mark(event.identifier)
+        elif op == "set_action" and event.mark_name and event.action is not None:
+            await self.set_mark_action(event.mark_name, event.action)
         elif op == "set_visualization" and event.visible is not None:
             await self.set_visualization(event.visible)
         elif op == "refresh_list":
@@ -247,15 +252,41 @@ class MarkService(Service):
         await self.publish_marks_changed()
         return num_cleared
 
+    async def set_mark_action(self, name: str, action: MarkAction) -> bool:
+        """Persist the execution action ('click' or 'hover') for an existing mark."""
+        normalized_label: str = name.lower().strip()
+        marks_data = await self.storage.read(model_type=MarksData)
+        if normalized_label not in marks_data.marks:
+            logger.warning("Attempted to set action for non-existent mark '%s'", normalized_label)
+            return False
+        if action == MARK_ACTION_CLICK:
+            marks_data.actions.pop(normalized_label, None)
+        else:
+            marks_data.actions[normalized_label] = action
+        success: bool = await self.storage.write(data=marks_data)
+        if success:
+            logger.info("Set action for mark '%s' to '%s'", normalized_label, action)
+            await self.publish_marks_changed()
+        else:
+            logger.error("Failed to save action for mark '%s' to storage", normalized_label)
+        return success
+
     async def execute_mark(self, name_or_id: str) -> bool:
-        """Move the cursor to a mark and click. Returns True if the mark existed."""
-        coords = await self.get_mark_coordinates_internal(str(name_or_id))
-        if not coords:
+        """Execute a mark's configured action ('click' or 'hover'). Returns True if the mark existed."""
+        normalized_label: str = str(name_or_id).lower().strip()
+        marks_data = await self.storage.read(model_type=MarksData)
+        mark_coord = marks_data.marks.get(normalized_label)
+        if not mark_coord:
             logger.warning("Mark '%s' not found for execution", name_or_id)
             return False
-        x, y = coords
-        await self.input_service.run(pyautogui.click, x, y)
-        logger.info("Executed mark '%s' at (%s, %s)", name_or_id, x, y)
+        x, y = mark_coord.x, mark_coord.y
+        action: MarkAction = marks_data.actions.get(normalized_label, DEFAULT_MARK_ACTION)
+        if action == MARK_ACTION_HOVER:
+            await self.input_service.run(pyautogui.moveTo, x, y)
+            logger.info("Hovered over mark '%s' at (%s, %s)", name_or_id, x, y)
+        else:
+            await self.input_service.run(pyautogui.click, x, y)
+            logger.info("Executed mark '%s' at (%s, %s) with click", name_or_id, x, y)
         return True
 
     async def get_mark_coordinates(self, name: str) -> Optional[Tuple[int, int]]:
@@ -264,8 +295,11 @@ class MarkService(Service):
 
     async def get_all_marks(self) -> Dict[str, MarkData]:
         """Return marks keyed by name."""
-        marks: Dict[str, Tuple[int, int]] = await self.get_all_marks_internal()
-        return {name: MarkData(name=name, x=coords[0], y=coords[1]) for name, coords in marks.items()}
+        marks_data = await self.storage.read(model_type=MarksData)
+        return {
+            name: MarkData(name=name, x=coord.x, y=coord.y, action=marks_data.actions.get(name, DEFAULT_MARK_ACTION))
+            for name, coord in marks_data.marks.items()
+        }
 
     async def shutdown(self) -> None:
         await asyncio.sleep(self.config.mark.shutdown_grace_period_seconds)
