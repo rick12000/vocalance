@@ -194,13 +194,7 @@ class QtDictationPopupView(QMainWindow):
         self.sound_wave_widget = SoundWaveWidget()
         self.pill_spinner = OrangeArcSpinner()
         self.pill_spinner.setFixedSize(self.sound_wave_widget.size())
-        self._wave_opacity = QGraphicsOpacityEffect(self.sound_wave_widget)
-        self._wave_opacity.setOpacity(1.0)
-        self.sound_wave_widget.setGraphicsEffect(self._wave_opacity)
-        self._spinner_opacity = QGraphicsOpacityEffect(self.pill_spinner)
-        self._spinner_opacity.setOpacity(0.0)
-        self.pill_spinner.setGraphicsEffect(self._spinner_opacity)
-        self._pill_fade_anims: list[QPropertyAnimation] = []
+        self.pill_spinner.setVisible(False)
         self.pill_stage = QWidget()
         self.pill_stage.setFixedSize(self.sound_wave_widget.size())
         self.pill_stage.setAutoFillBackground(False)
@@ -388,37 +382,18 @@ class QtDictationPopupView(QMainWindow):
         self.setMinimumSize(0, 0)
         self.setMaximumSize(16777215, 16777215)
 
-    def stop_pill_fades(self) -> None:
-        for anim in self._pill_fade_anims:
-            if anim.state() == QPropertyAnimation.State.Running:
-                anim.stop()
-        self._pill_fade_anims.clear()
-
-    def fade_indicator_opacity(
-        self, effect: QGraphicsOpacityEffect, end: float, on_finished: Optional[Callable[[], None]] = None
-    ) -> None:
-        anim = QPropertyAnimation(effect, b"opacity", self)
-        anim.setDuration(280)
-        anim.setStartValue(effect.opacity())
-        anim.setEndValue(end)
-        anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
-        if on_finished is not None:
-            anim.finished.connect(on_finished)
-        anim.start()
-        self._pill_fade_anims.append(anim)
-
     def reset_listening_indicator(self) -> None:
-        self.stop_pill_fades()
-        self._wave_opacity.setOpacity(1.0)
-        self._spinner_opacity.setOpacity(0.0)
         self.pill_spinner.stop_now()
+        self.pill_spinner.setVisible(False)
+        self.sound_wave_widget.setVisible(True)
         self.sound_wave_widget.start_animation()
 
-    def crossfade_to_processing(self) -> None:
-        self.stop_pill_fades()
+    def show_processing_indicator(self) -> None:
+        self.sound_wave_widget.setVisible(False)
+        self.sound_wave_widget.stop_animation()
+        self.pill_spinner.setVisible(True)
         self.pill_spinner.start_now()
-        self.fade_indicator_opacity(self._wave_opacity, 0.0, on_finished=self.sound_wave_widget.stop_animation)
-        self.fade_indicator_opacity(self._spinner_opacity, 1.0)
+        self.pill_spinner.update()
 
     def finish_entrance_animation(self) -> None:
         if self.animation_in and self.animation_in.state() == QPropertyAnimation.State.Running:
@@ -518,7 +493,7 @@ class QtDictationPopupView(QMainWindow):
             self.simple_widget.setVisible(True)
             self.finish_entrance_animation()
             self.lock_pill_window_size()
-            self.crossfade_to_processing()
+            self.show_processing_indicator()
             if not already_visible:
                 self.position_window(self.SIMPLE_WIDTH, self.SIMPLE_HEIGHT, "bottom_left")
                 self.show_window_with_animation()
@@ -538,7 +513,6 @@ class QtDictationPopupView(QMainWindow):
             self.wave_listening = False
             self.llm_spinner.stop()
             self.pill_spinner.stop_now()
-            self.stop_pill_fades()
             self.reset_reserved_modifier_slot(self.dictation_modifier_status)
             self._simple_modifier_label = ""
             self._simple_modifier_fade_token = object()

@@ -176,9 +176,15 @@ def test_stop_control_event_excises_stop_word_audio(dictation_coordinator):
     coordinator.alias_service.extract_aliases = lambda text: (text, {})
     coordinator.text_service.input_text = AsyncMock()
 
-    asyncio.run(
-        coordinator.handle_dictation_control(DictationControlEvent(action="stop", phrase="amber", start_ts=11.0, end_ts=11.4))
-    )
+    async def run():
+        spawned: list[asyncio.Task] = []
+        coordinator.lifecycle.spawn = lambda coro, *, name=None: (spawned.append(t := asyncio.create_task(coro, name=name)) or t)
+        await coordinator.handle_dictation_control(
+            DictationControlEvent(action="stop", phrase="amber", start_ts=11.0, end_ts=11.4)
+        )
+        await asyncio.gather(*spawned)
+
+    asyncio.run(run())
 
     assert len(seen_spans) == 1
     assert seen_spans[0].samples.size == 16000
@@ -251,3 +257,50 @@ def test_finalize_merges_predecoded_chunks_with_tail_preserving_group_id(dictati
         "First part of a long dictation. Second part at the end."
     )
     coordinator.asr.shutdown()
+
+
+def test_pause_control_event_toggles_recording_and_paused(dictation_coordinator):
+    coordinator = dictation_coordinator
+    coordinator.current_state = DictationState.RECORDING
+    coordinator.current_session = DictationSession(session_id="s-toggle", mode=DictationMode.HIDDEN, start_time=0.0)
+    coordinator.last_pause_toggle_mono = 0.0
+
+    asyncio.run(coordinator.handle_dictation_control(DictationControlEvent(action="pause", phrase="yellow")))
+    assert coordinator.current_state == DictationState.PAUSED
+
+    coordinator.last_pause_toggle_mono = 0.0
+    asyncio.run(coordinator.handle_dictation_control(DictationControlEvent(action="pause", phrase="yellow")))
+    assert coordinator.current_state == DictationState.RECORDING
+
+
+def test_stop_control_event_returns_before_transcription_completes(dictation_coordinator):
+    coordinator = dictation_coordinator
+    coordinator.current_state = DictationState.RECORDING
+    coordinator.current_session = DictationSession(session_id="s-bg", mode=DictationMode.HIDDEN, start_time=0.0)
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    captured_tasks: list[asyncio.Task] = []
+
+    async def slow_finalize(session):
+        started.set()
+        await release.wait()
+
+    def fake_spawn(coro, *, name=None):
+        task = asyncio.create_task(coro, name=name)
+        captured_tasks.append(task)
+        return task
+
+    coordinator.finalize_recording_session = slow_finalize
+    coordinator.lifecycle.spawn = fake_spawn
+
+    async def run():
+        await coordinator.handle_dictation_control(DictationControlEvent(action="stop", phrase="amber"))
+        assert coordinator.current_state == DictationState.TRANSCRIBING
+        assert len(captured_tasks) == 1
+        assert not captured_tasks[0].done()
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        release.set()
+        await captured_tasks[0]
+
+    asyncio.run(run())

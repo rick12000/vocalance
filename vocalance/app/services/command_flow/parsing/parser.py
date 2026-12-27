@@ -37,7 +37,7 @@ from vocalance.app.events.command_events import (
     MarkCommandParsedEvent,
     SystemControlCommandParsedEvent,
 )
-from vocalance.app.events.core_events import CommandTextRecognizedEvent, CustomSoundRecognizedEvent
+from vocalance.app.events.core_events import CommandTextRecognizedEvent, CustomSoundRecognizedEvent, SettingsChangedEvent
 from vocalance.app.events.sound_events import SoundMappingsResponseEvent, SoundToCommandMappingUpdatedEvent
 from vocalance.app.services.base_service import Service
 from vocalance.app.services.command_flow.parsing.command_projection import load_action_map
@@ -109,6 +109,7 @@ class CentralizedCommandParser(Service):
         self.subscribe(CustomSoundRecognizedEvent, self.handle_custom_sound_recognized)
         self.subscribe(SoundToCommandMappingUpdatedEvent, self.handle_sound_mapping_updated)
         self.subscribe(SoundMappingsResponseEvent, self.handle_sound_mappings_response)
+        self.subscribe(SettingsChangedEvent, self.handle_settings_changed)
 
     async def process_text_input(self, text: str, source: Optional[str] = None) -> None:
         """Normalize text, apply rate limiting and pause rules, parse, and publish when matched."""
@@ -172,3 +173,6 @@ class CentralizedCommandParser(Service):
 
     async def handle_sound_mappings_response(self, mappings_snapshot: SoundMappingsResponseEvent) -> None:
         self.sound_to_command_mapping = mappings_snapshot.mappings
+
+    async def handle_settings_changed(self, _: SettingsChangedEvent) -> None:
+        self.triggers = build_triggers_from_config(self.app_config)

@@ -13,7 +13,7 @@ from vocalance.app.config.command_types import (
     SoundTrainCommand,
 )
 from vocalance.app.events.command_events import AutomationCommandParsedEvent, SystemControlCommandParsedEvent
-from vocalance.app.events.core_events import CustomSoundRecognizedEvent
+from vocalance.app.events.core_events import CustomSoundRecognizedEvent, SettingsChangedEvent
 from vocalance.app.services.command_flow.parsing.parser import CentralizedCommandParser
 
 
@@ -128,3 +128,13 @@ async def test_repeat_ignores_non_automation_and_non_go_commands(command_parser,
 async def test_repeat_with_no_history_publishes_nothing(command_parser):
     await command_parser.process_text_input("repeat", source="stt")
     command_parser.event_bus.publish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_handle_settings_changed_refreshes_dictation_triggers(command_parser):
+    command_parser.app_config.dictation.pause_trigger = "freeze"
+    await command_parser.handle_settings_changed(
+        SettingsChangedEvent(updated_settings={"dictation.pause_trigger": "freeze"}, all_settings={})
+    )
+
+    assert command_parser.triggers.dictation_pause_trigger == "freeze"

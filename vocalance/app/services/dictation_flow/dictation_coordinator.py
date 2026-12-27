@@ -421,6 +421,7 @@ class DictationCoordinator(Service):
         self.current_session: Optional[DictationSession] = None
         self.pending_llm_session: Optional[LLMSession] = None
         self.type_silence_task: Optional[asyncio.Task] = None
+        self.finalize_task: Optional[asyncio.Task] = None
         self.llm_processing_task: Optional[asyncio.Task] = None
 
         self.asr_engine: Optional[ParakeetEngine] = None
@@ -485,23 +486,31 @@ class DictationCoordinator(Service):
 
     async def handle_dictation_control(self, event: DictationControlEvent) -> None:
         with self.state_lock:
-            if self.current_state != DictationState.RECORDING:
-                return
+            state = self.current_state
             mode = self.active_mode
         if event.action == "stop":
+            if state not in (DictationState.RECORDING, DictationState.PAUSED):
+                return
             await self.event_bus.publish(DictationStopWordDetectedEvent(mode=str(mode)))
-            if event.start_ts is not None:
+            if state == DictationState.RECORDING and event.start_ts is not None:
                 removed = self.asr.truncate_from(event.start_ts)
                 logger.debug("Excised %d samples for spoken stop word %r", removed, event.phrase)
-            await self.stop_session()
+            await self.stop_session(run_in_background=True)
             return
         if event.action == "pause":
+            if state not in (DictationState.RECORDING, DictationState.PAUSED):
+                return
             if not self.allow_pause_toggle():
                 return
-            if event.start_ts is not None and event.end_ts is not None:
-                removed = self.asr.excise_time_range(event.start_ts, event.end_ts)
-                logger.debug("Excised %d samples for spoken pause word %r", removed, event.phrase)
-            await self.pause_session()
+            if state == DictationState.RECORDING:
+                if event.start_ts is not None and event.end_ts is not None:
+                    removed = self.asr.excise_time_range(event.start_ts, event.end_ts)
+                    logger.debug("Excised %d samples for spoken pause word %r", removed, event.phrase)
+                await self.pause_session()
+            else:
+                await self.unpause_session()
+            return
+        if state != DictationState.RECORDING:
             return
         cut_range = (event.start_ts, event.end_ts) if event.start_ts is not None and event.end_ts is not None else None
         await self.toggle_modifier(event.action, cut_range=cut_range)
@@ -665,7 +674,7 @@ class DictationCoordinator(Service):
         if isinstance(command, DictationStartCommand):
             await self.start_session(DictationMode.HIDDEN)
         elif isinstance(command, DictationStopCommand):
-            await self.stop_session()
+            await self.stop_session(run_in_background=True)
         elif isinstance(command, DictationPauseToggleCommand):
             if not self.allow_pause_toggle():
                 return
@@ -896,7 +905,7 @@ class DictationCoordinator(Service):
 
         await self.publish_status(True, mode)
 
-    async def stop_session(self) -> None:
+    async def stop_session(self, *, run_in_background: bool = False) -> None:
         session_to_transcribe: Optional[DictationSession] = None
         session_to_finalize: Optional[DictationSession] = None
 
@@ -921,7 +930,12 @@ class DictationCoordinator(Service):
                 session_to_finalize = session
 
         if session_to_transcribe is not None:
-            await self.finalize_recording_session(session_to_transcribe)
+            if run_in_background:
+                self.finalize_task = self.lifecycle.spawn(
+                    self.finalize_recording_session(session_to_transcribe), name="dictation-finalize"
+                )
+            else:
+                await self.finalize_recording_session(session_to_transcribe)
             return
 
         if session_to_finalize is not None:
@@ -949,6 +963,13 @@ class DictationCoordinator(Service):
             has_active_session = self.current_session is not None
 
         self.cancel_type_silence_task()
+
+        if self.finalize_task and not self.finalize_task.done():
+            self.finalize_task.cancel()
+            try:
+                await asyncio.wait_for(asyncio.shield(self.finalize_task), timeout=2.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
+                pass
 
         if self.llm_processing_task and not self.llm_processing_task.done():
             self.llm_processing_task.cancel()

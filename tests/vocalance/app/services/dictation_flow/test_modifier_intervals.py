@@ -86,7 +86,13 @@ def test_spoken_stop_word_gracefully_transcribes_and_stops(recording):
     coordinator = recording(DictationMode.HIDDEN)
     coordinator.asr.transcribe_spans = AsyncMock(return_value="done")
 
-    asyncio.run(coordinator.handle_dictation_control(DictationControlEvent(action="stop", phrase="amber")))
+    async def run():
+        spawned: list[asyncio.Task] = []
+        coordinator.lifecycle.spawn = lambda coro, *, name=None: (spawned.append(t := asyncio.create_task(coro, name=name)) or t)
+        await coordinator.handle_dictation_control(DictationControlEvent(action="stop", phrase="amber"))
+        await asyncio.gather(*spawned)
+
+    asyncio.run(run())
 
     coordinator.asr.transcribe_spans.assert_awaited_once()
     assert coordinator.current_state == DictationState.IDLE

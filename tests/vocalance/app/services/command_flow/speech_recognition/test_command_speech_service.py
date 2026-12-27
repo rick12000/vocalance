@@ -10,7 +10,11 @@ from vocalance.app.events.core_events import (
     CommandTextRecognizedEvent,
     SegmentedAudioChunkEvent,
 )
-from vocalance.app.events.dictation_events import DictationControlEvent, DictationModeDisableOthersEvent
+from vocalance.app.events.dictation_events import (
+    DictationControlEvent,
+    DictationModeDisableOthersEvent,
+    DictationPausedStateEvent,
+)
 from vocalance.app.events.grid_events import GridStateEvent
 from vocalance.app.services.command_flow.speech_recognition.command_speech_service import GRID_HOMOPHONE_WORDS
 from vocalance.app.services.command_flow.speech_recognition.vosk_engine import extract_min_word_confidence
@@ -306,3 +310,36 @@ async def test_paused_mode_disables_numeric_homophone_rescaling(command_speech_s
 
     assert captured_kwargs["homophone_words"] is None
     await command_speech_service.event_bus.publish(SystemControlCommandParsedEvent(command=ResumeCommand()))
+
+
+@pytest.mark.asyncio
+async def test_dictation_paused_routes_low_confidence_pause_word_and_bypasses_grid(
+    command_speech_service, command_audio_bytes, event_collector
+):
+    controls = event_collector(DictationControlEvent)
+    command_speech_service.vosk_engine.recognize_open_with_confidence_sync = Mock(return_value=("yellow", 0.20))
+
+    await command_speech_service.event_bus.publish(DictationPausedStateEvent(is_paused=True, mode="hidden"))
+    await command_speech_service.event_bus.publish(GridStateEvent(state="visible", config={"num_rects": 100}))
+    await asyncio.sleep(0.05)
+
+    await command_speech_service.event_bus.publish(
+        CommandAudioSegmentReadyEvent(audio_bytes=command_audio_bytes, sample_rate=16000, utterance_id=80)
+    )
+    await asyncio.sleep(0.1)
+
+    assert len(controls) == 1
+    assert controls[0].action == "pause"
+    assert controls[0].phrase == "yellow"
+    assert controls[0].start_ts is None
+    assert controls[0].end_ts is None
+
+    command_speech_service.vosk_engine.recognize_open_with_confidence_sync = Mock(return_value=("amber", 0.20))
+    await command_speech_service.event_bus.publish(
+        CommandAudioSegmentReadyEvent(audio_bytes=command_audio_bytes, sample_rate=16000, utterance_id=81)
+    )
+    await asyncio.sleep(0.1)
+
+    assert len(controls) == 2
+    assert controls[1].action == "stop"
+    assert controls[1].phrase == "amber"

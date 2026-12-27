@@ -506,6 +506,7 @@ class CommandSpeechService(Service):
         with self.state_lock:
             engine = self.vosk_engine
             dictation = self.dictation_active
+            dict_paused = self.dictation_paused
             paused = self.system_paused
             grid_max = self.grid_max_cell_count
             dict_map = self.dictation_phrase_to_action
@@ -543,7 +544,7 @@ class CommandSpeechService(Service):
                 logger.debug("[DICT-CTRL-SKIP] %r (%.1f ms)", text, elapsed_ms)
             return
 
-        if not paused and grid_max is not None:
+        if not paused and not dict_paused and grid_max is not None:
             self.process_grid_segment(
                 engine=engine,
                 audio_bytes=audio_bytes,
@@ -561,7 +562,20 @@ class CommandSpeechService(Service):
         text = collapse_duplicate_word(clean_vosk_text(raw_text))
 
         elapsed_ms = (time.perf_counter() - start_time) * MS_PER_SECOND
-        if not text or (paused and text != "resume"):
+        if not text:
+            return
+
+        if dict_paused and not paused:
+            action = dict_map.get(text)
+            if action in ("pause", "stop"):
+                logger.info("[DICT-CTRL-PAUSED] %r -> action=%s (conf=%.2f, %.1f ms)", text, action, min_conf, elapsed_ms)
+                self.emit_event(DictationControlEvent(action=action, phrase=text))
+                return
+            if grid_max is not None:
+                self.dispatch_grid_result(text, min_conf, grid_max, utterance_id, elapsed_ms)
+                return
+
+        if paused and text != "resume":
             return
 
         min_required = self.config.command_parser.min_command_confidence
@@ -581,6 +595,27 @@ class CommandSpeechService(Service):
         logger.info("[CMD-FINAL] %r (raw=%r, conf=%.2f, %.1f ms)", text, raw_text, min_conf, elapsed_ms)
         self.emit_event(CommandTextRecognizedEvent(text=text, processing_time_ms=elapsed_ms, engine="vosk", mode="command"))
 
+    def dispatch_grid_result(
+        self,
+        text: str,
+        min_conf: float,
+        grid_max: int,
+        utterance_id: int,
+        elapsed_ms: float,
+    ) -> None:
+        min_required = self.config.command_parser.min_command_confidence
+        if min_conf < min_required:
+            logger.info("[CMD-GRID-LOW-CONF] dropped %r (conf=%.2f < %.2f, %.1f ms)", text, min_conf, min_required, elapsed_ms)
+            return
+        number = parse_number(text=text, min_value=1, max_value=grid_max)
+        if text not in GRID_CONTROL_PHRASES and number is None:
+            logger.info("[CMD-GRID-SKIP] %r (not valid cmd or 1..%d, %.1f ms)", text, grid_max, elapsed_ms)
+            return
+        if utterance_id > 0:
+            self.last_dispatched_utterance_id = utterance_id
+        logger.info("[CMD-GRID] %r (conf=%.2f, %.1f ms)", text, min_conf, elapsed_ms)
+        self.emit_event(CommandTextRecognizedEvent(text=text, processing_time_ms=elapsed_ms, engine="vosk-grid", mode="command"))
+
     def process_grid_segment(
         self,
         engine: VoskEngine,
@@ -599,18 +634,7 @@ class CommandSpeechService(Service):
         elapsed_ms = (time.perf_counter() - start_time) * MS_PER_SECOND
         if not text:
             return
-        min_required = self.config.command_parser.min_command_confidence
-        if min_conf < min_required:
-            logger.info("[CMD-GRID-LOW-CONF] dropped %r (conf=%.2f < %.2f, %.1f ms)", text, min_conf, min_required, elapsed_ms)
-            return
-        number = parse_number(text=text, min_value=1, max_value=grid_max)
-        if text not in GRID_CONTROL_PHRASES and number is None:
-            logger.info("[CMD-GRID-SKIP] %r (not valid cmd or 1..%d, %.1f ms)", text, grid_max, elapsed_ms)
-            return
-        if utterance_id > 0:
-            self.last_dispatched_utterance_id = utterance_id
-        logger.info("[CMD-GRID] %r (conf=%.2f, %.1f ms)", text, min_conf, elapsed_ms)
-        self.emit_event(CommandTextRecognizedEvent(text=text, processing_time_ms=elapsed_ms, engine="vosk-grid", mode="command"))
+        self.dispatch_grid_result(text, min_conf, grid_max, utterance_id, elapsed_ms)
 
     async def handle_grid_state(self, event: GridStateEvent) -> None:
         with self.state_lock:
